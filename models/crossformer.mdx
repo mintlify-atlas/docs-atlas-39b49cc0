@@ -1,0 +1,80 @@
+---
+title: "CrossFormer: Cross-Scale Attention Vision Transformer"
+description: "Hierarchical ViT that alternates local and global windowed attention with a cross-scale embedding layer and dynamic relative positional bias at each stage."
+---
+
+CrossFormer is a four-stage hierarchical vision transformer that outperforms both PVT and Swin Transformer by introducing three key innovations: a **cross-scale embedding layer** (CEL) that captures multi-kernel spatial features during patch downsampling, **alternating short- and long-distance attention** within each stage, and a **dynamic positional bias** computed by a small MLP so the model generalises to images of any resolution at inference time. It was introduced in [CrossFormer: A Versatile Vision Transformer Hinging on Cross-scale Attention](https://arxiv.org/abs/2108.00154).
+
+<CardGroup cols={2}>
+  <Card title="Paper" icon="file-lines" href="https://arxiv.org/abs/2108.00154">
+    CrossFormer: A Versatile Vision Transformer Hinging on Cross-scale Attention
+  </Card>
+  <Card title="Source" icon="code" href="https://github.com/lucidrains/vit-pytorch/blob/main/vit_pytorch/crossformer.py">
+    vit_pytorch/crossformer.py
+  </Card>
+</CardGroup>
+
+## How it works
+
+<Tabs>
+  <Tab title="Architecture">
+    The network is divided into four stages. At the start of each stage, a `CrossEmbedLayer` downsamples the feature map using several parallel convolutions with different kernel sizes (e.g. `(4, 8, 16, 32)` at stage 1). The output channels are split proportionally so that each kernel contributes a different scale of information before being concatenated.
+
+    Within each stage a `Transformer` block alternates two attention operations per layer:
+
+    1. **Short-distance attention** — standard window self-attention over a local `local_window_size × local_window_size` grid.
+    2. **Long-distance attention** — attention across spatially separated windows of size `global_window_size × global_window_size`, effectively attending over strided positions.
+
+    After all stages, global average pooling over the spatial dimensions produces the class logits.
+  </Tab>
+  <Tab title="Key innovations">
+    - **Cross-scale embedding layer**: Parallel convolutions with different kernel sizes replace the standard single-kernel patch embedding. This exposes the model to features at multiple spatial frequencies from the very first layer of each stage.
+    - **Alternating local/global attention**: Each Transformer layer applies short-distance then long-distance attention, interleaving fine-grained and coarse-grained context without shifted windows.
+    - **Dynamic relative positional bias**: A three-layer MLP maps 2-D relative coordinates to a scalar bias added to attention logits. Because the MLP is queried at forward time with the actual grid positions, the model adapts naturally to different image sizes.
+  </Tab>
+</Tabs>
+
+## Usage
+
+```python
+import torch
+from vit_pytorch.crossformer import CrossFormer
+
+model = CrossFormer(
+    num_classes = 1000,                # number of output classes
+    dim = (64, 128, 256, 512),         # dimension at each stage
+    depth = (2, 2, 8, 2),              # depth of transformer at each stage
+    global_window_size = (8, 4, 2, 1), # global window sizes at each stage
+    local_window_size = 7,             # local window size (held constant at 7 for all stages in the paper)
+)
+
+img = torch.randn(1, 3, 224, 224)
+
+pred = model(img) # (1, 1000)
+```
+
+## Parameters
+
+<ParamField path="num_classes" type="int" default="1000">
+  Number of output classes. The final linear layer maps the global-average-pooled feature vector to this size.
+</ParamField>
+
+<ParamField path="dim" type="tuple[int, ...]" default="(64, 128, 256, 512)">
+  Channel dimension at each of the four stages. Must be a tuple of length 4. Doubles at each stage in the default configuration.
+</ParamField>
+
+<ParamField path="depth" type="tuple[int, ...]" default="(2, 2, 8, 2)">
+  Number of Transformer layers (each containing short + long attention) at each stage. Must be a tuple of length 4.
+</ParamField>
+
+<ParamField path="global_window_size" type="tuple[int, ...]" default="(8, 4, 2, 1)">
+  Window size used for long-distance (global) attention at each stage. Must be a tuple of length 4. Decreases as the feature map shrinks across stages.
+</ParamField>
+
+<ParamField path="local_window_size" type="int | tuple[int, ...]" default="7">
+  Window size used for short-distance (local) attention. The paper holds this constant at `7` across all stages, but you can pass a tuple of length 4 to set it per stage.
+</ParamField>
+
+<Note>
+  CrossFormer also accepts `cross_embed_kernel_sizes`, `cross_embed_strides`, `attn_dropout`, `ff_dropout`, and `channels` as optional keyword arguments. Their defaults match the paper's standard configuration.
+</Note>

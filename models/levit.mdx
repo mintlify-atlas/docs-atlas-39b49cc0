@@ -1,0 +1,163 @@
+---
+title: 'LeViT: Vision Transformer in ConvNet Clothing'
+description: 'LeViT replaces patch projection with a convolutional stem, adds staged downsampling, 2D relative positional biases, and BatchNorm for fast ViT inference.'
+---
+
+LeViT re-thinks Vision Transformer design with a ConvNet-inspired architecture optimised for speed. Instead of splitting the image into flat patches, it processes the input through a four-layer convolutional stem that produces a rich feature map before any attention is applied. Attention happens across multiple stages; between stages a downsampling transformer halves the spatial resolution and increases the channel width, mirroring the pyramid structure common in ConvNets. Relative positional biases (2D) replace absolute positional embeddings, and BatchNorm takes the place of LayerNorm, both of which are faster to compute on typical hardware. The result is a model that outperforms EfficientNet variants on speed/accuracy trade-offs at the same parameter count.
+
+<CardGroup cols={2}>
+  <Card title="Paper" icon="file-lines" href="https://arxiv.org/abs/2104.01136">
+    "LeViT: a Vision Transformer in ConvNet's Clothing for Faster Inference"
+  </Card>
+  <Card title="Official repository" icon="github" href="https://github.com/facebookresearch/LeViT">
+    Facebook Research — original JAX implementation with pretrained checkpoints
+  </Card>
+</CardGroup>
+
+## Key innovations
+
+<CardGroup cols={2}>
+  <Card title="Convolutional embedding" icon="layer-group">
+    Four strided Conv2d layers replace the patch projection, giving the model overlapping receptive fields before any transformer block runs.
+  </Card>
+  <Card title="Staged downsampling" icon="arrow-down-wide-short">
+    A dedicated downsampling transformer between each stage halves the spatial resolution while doubling channel width, building a feature pyramid.
+  </Card>
+  <Card title="2D relative positional biases" icon="map-pin">
+    Learned relative position embeddings indexed by 2D offset, injected into every attention computation instead of a fixed absolute bias added once at the input.
+  </Card>
+  <Card title="BatchNorm instead of LayerNorm" icon="bolt">
+    All normalisation layers use BatchNorm2d, which is fused with the preceding convolution at inference time for a significant speed boost.
+  </Card>
+</CardGroup>
+
+## Installation
+
+```bash
+pip install vit-pytorch
+```
+
+## Usage
+
+```python
+import torch
+from vit_pytorch.levit import LeViT
+
+levit = LeViT(
+    image_size = 224,
+    num_classes = 1000,
+    stages = 3,             # number of pyramid stages
+    dim = (256, 384, 512),  # channel dimension at each stage
+    depth = 4,              # transformer depth within each stage
+    heads = (4, 6, 8),      # attention heads at each stage
+    mlp_mult = 2,           # MLP hidden-dim multiplier
+    dropout = 0.1
+)
+
+img = torch.randn(1, 3, 224, 224)
+preds = levit(img)  # (1, 1000)
+```
+
+<Note>
+`dim`, `depth`, and `heads` each accept either a single integer (applied to all stages) or a tuple with one value per stage. The tuple length must equal `stages`.
+</Note>
+
+### Distillation head
+
+Pass `num_distill_classes` to add a second classification head for knowledge distillation. When set, the forward pass returns `(logits, distill_logits)` instead of just `logits`.
+
+```python
+levit = LeViT(
+    image_size = 224,
+    num_classes = 1000,
+    stages = 3,
+    dim = (256, 384, 512),
+    depth = 4,
+    heads = (4, 6, 8),
+    mlp_mult = 2,
+    num_distill_classes = 1000,  # enables distillation head
+)
+
+out, distill = levit(img)  # both tensors are (1, 1000)
+```
+
+## Parameters
+
+<ParamField path="image_size" type="number" required>
+  Input image resolution in pixels. The image is assumed square. Must be divisible by 16 (the convolutional stem applies 4× stride-2 convolutions).
+</ParamField>
+
+<ParamField path="num_classes" type="number" required>
+  Number of output classes for the primary classification head.
+</ParamField>
+
+<ParamField path="dim" type="number | tuple[number, ...]" required>
+  Channel dimension at each stage. A single integer is broadcast to all stages; otherwise supply one value per stage. Typical choices are `(256, 384, 512)` for a medium-sized model.
+</ParamField>
+
+<ParamField path="depth" type="number | tuple[number, ...]" required>
+  Number of transformer blocks within each stage. Accepts a single integer or a per-stage tuple.
+</ParamField>
+
+<ParamField path="heads" type="number | tuple[number, ...]" required>
+  Number of attention heads at each stage. Accepts a single integer or a per-stage tuple.
+</ParamField>
+
+<ParamField path="mlp_mult" type="number" required>
+  Expansion multiplier for the feed-forward (MLP) sub-layer inside each transformer block. The hidden dimension is `dim * mlp_mult`.
+</ParamField>
+
+<ParamField path="stages" type="number" default="3">
+  Number of pyramid stages. Controls how many times the spatial resolution is halved after the convolutional stem.
+</ParamField>
+
+<ParamField path="dim_key" type="number" default="32">
+  Per-head dimension for queries and keys in every attention layer.
+</ParamField>
+
+<ParamField path="dim_value" type="number" default="64">
+  Per-head dimension for values in every attention layer.
+</ParamField>
+
+<ParamField path="dropout" type="number" default="0.0">
+  Dropout probability applied inside attention and feed-forward layers.
+</ParamField>
+
+<ParamField path="num_distill_classes" type="number">
+  When provided, adds a second linear head for knowledge distillation. The forward pass returns `(logits, distill_logits)` when this is set, and just `logits` otherwise.
+</ParamField>
+
+## Output shape
+
+| Condition | Output |
+|---|---|
+| `num_distill_classes` not set | `Tensor[batch, num_classes]` |
+| `num_distill_classes` set | `Tuple[Tensor[batch, num_classes], Tensor[batch, num_distill_classes]]` |
+
+## Architecture overview
+
+```
+Input image  (B, 3, H, W)
+      │
+  ┌───▼──────────────────────────────────┐
+  │ Convolutional stem (4× stride-2 conv) │
+  └───┬──────────────────────────────────┘
+      │  (B, dim[0], H/16, W/16)
+  ┌───▼────────────────┐
+  │  Transformer stage 0│  depth[0] blocks
+  └───┬────────────────┘
+  ┌───▼─────────────────────┐
+  │  Downsampling transformer│  1 block, heads×2, stride-2 queries
+  └───┬─────────────────────┘
+      │  (B, dim[1], H/32, W/32)
+  ┌───▼────────────────┐
+  │  Transformer stage 1│  depth[1] blocks
+  └───┬────────────────┘
+      │  ...repeated for each stage...
+      │
+  AdaptiveAvgPool2d → Linear head → logits
+```
+
+<Tip>
+For fastest inference, keep `stages=3`, `dim_key=32`, and `dim_value=64` (the paper defaults). Increasing `dim_key` or `dim_value` adds significant FLOPs because they scale with the number of heads.
+</Tip>

@@ -1,0 +1,181 @@
+---
+title: 'MaxViT: Multi-Axis Vision Transformer'
+description: 'MaxViT combines MBConv with block-wise and grid-wise sparse attention per stage, scaling to high resolutions and excelling as a generative model backbone.'
+---
+
+MaxViT introduces multi-axis sparse attention: instead of computing full quadratic attention over the entire feature map or restricting attention to small local windows only, each MaxViT block applies attention twice — first over non-overlapping local windows (block attention), then over a globally-strided grid (grid attention). This two-pass scheme lets every token attend to both its local neighbourhood and distant peers in the image, all within a single block and with linear complexity in the number of windows. Each block is preceded by an MBConv layer with squeeze-excitation, which handles downsampling and provides a strong convolutional prior. The combination of hierarchical MBConv downsampling and multi-axis attention makes MaxViT one of the first vision transformers to work competitively as a GAN discriminator and generator backbone.
+
+<CardGroup cols={2}>
+  <Card title="Paper" icon="file-lines" href="https://arxiv.org/abs/2204.01697">
+    "MaxViT: Multi-Axis Vision Transformer"
+  </Card>
+  <Card title="MaxViT with registers" icon="code" href="https://github.com/lucidrains/vit-pytorch/blob/main/vit_pytorch/max_vit_with_registers.py">
+    Extended variant with register tokens — see note below
+  </Card>
+</CardGroup>
+
+## Key innovations
+
+<CardGroup cols={2}>
+  <Card title="MBConv per block" icon="microchip">
+    Every MaxViT block starts with an MBConv (inverted-residual + squeeze-excitation), giving the model a convolutional inductive bias before any attention is applied and handling spatial downsampling.
+  </Card>
+  <Card title="Block (local) attention" icon="square">
+    The feature map is partitioned into non-overlapping `window_size × window_size` windows. Attention runs independently within each window, capturing local structure at O(n·w²) cost.
+  </Card>
+  <Card title="Grid (global) attention" icon="table-cells">
+    The feature map is then partitioned into a `window_size × window_size` grid of strided cells. Attention runs within each cell, connecting spatially distant tokens at the same O(n·w²) cost.
+  </Card>
+  <Card title="GAN-friendly" icon="image">
+    The multi-axis scheme produces spatially consistent feature maps at multiple resolutions, making MaxViT effective as both a discriminator and generator backbone in image synthesis.
+  </Card>
+</CardGroup>
+
+## Installation
+
+```bash
+pip install vit-pytorch
+```
+
+## Usage
+
+The example below reproduces the MaxViT-S configuration from the paper.
+
+```python
+import torch
+from vit_pytorch.max_vit import MaxViT
+
+v = MaxViT(
+    num_classes = 1000,
+    dim_conv_stem = 64,           # convolutional stem output channels
+    dim = 96,                     # base channel dim; doubles at each stage
+    dim_head = 32,                # per-head dimension (fixed at 32 in paper)
+    depth = (2, 2, 5, 2),         # MaxViT blocks per stage
+    window_size = 7,              # local window size for block and grid attention
+    mbconv_expansion_rate = 4,    # MBConv hidden-dim expansion factor
+    mbconv_shrinkage_rate = 0.25, # squeeze-excitation shrinkage ratio
+    dropout = 0.1
+)
+
+img = torch.randn(2, 3, 224, 224)
+preds = v(img)  # (2, 1000)
+```
+
+<Note>
+The `depth` tuple must have at least one element per stage. The channel dimension at stage `i` is `dim * 2**i`, so a four-stage model with `dim=96` uses `(96, 192, 384, 768)` across stages.
+</Note>
+
+## Parameters
+
+<ParamField path="num_classes" type="number" required>
+  Number of output classes for the linear classification head.
+</ParamField>
+
+<ParamField path="dim" type="number" required>
+  Base channel width at the first stage. Each subsequent stage doubles this value automatically: stage 0 → `dim`, stage 1 → `2·dim`, stage 2 → `4·dim`, and so on.
+</ParamField>
+
+<ParamField path="depth" type="tuple[number, ...]" required>
+  Number of MaxViT blocks (MBConv + block attention + grid attention) at each stage. Must be a tuple; the number of elements sets the number of stages. Example: `(2, 2, 5, 2)` for MaxViT-S.
+</ParamField>
+
+<ParamField path="dim_conv_stem" type="number">
+  Output channel width of the initial 3×3 convolutional stem. Defaults to `dim` when not specified.
+</ParamField>
+
+<ParamField path="dim_head" type="number" default="32">
+  Per-head channel dimension for all attention layers. The number of heads at each stage is `stage_dim / dim_head`. The paper holds this fixed at 32 across all model sizes.
+</ParamField>
+
+<ParamField path="window_size" type="number" default="7">
+  Spatial window size `w` for both block and grid attention. The feature map spatial dimensions must be divisible by `w`. The paper uses 7 for all ImageNet experiments.
+</ParamField>
+
+<ParamField path="mbconv_expansion_rate" type="number" default="4">
+  Hidden-dimension expansion factor inside the MBConv depthwise-separable path. A value of 4 means the pointwise-expanded dimension is `4 × stage_dim`.
+</ParamField>
+
+<ParamField path="mbconv_shrinkage_rate" type="number" default="0.25">
+  Squeeze-excitation channel shrinkage ratio in each MBConv block. The squeeze bottleneck has `mbconv_expansion_rate × stage_dim × mbconv_shrinkage_rate` channels.
+</ParamField>
+
+<ParamField path="dropout" type="number" default="0.1">
+  Dropout probability applied inside attention and feed-forward layers throughout the network.
+</ParamField>
+
+<ParamField path="channels" type="number" default="3">
+  Number of input image channels. Override for non-RGB inputs.
+</ParamField>
+
+## Output shape
+
+`Tensor[batch, num_classes]`
+
+## Architecture overview
+
+```
+Input  (B, 3, H, W)
+   │
+   Conv 3×3 stride-2  +  Conv 3×3  ─►  (B, dim_conv_stem, H/2, W/2)
+   │
+   ┌──────────────────────────────────────────────────────┐
+   │  Stage i  (dim × 2^i channels)                        │
+   │                                                       │
+   │  ┌─ MaxViT block ×depth[i] ──────────────────────┐   │
+   │  │  MBConv (downsample on first block)            │   │
+   │  │  Rearrange ─► Block attention ─► FF            │   │
+   │  │  Rearrange ─► Grid attention  ─► FF            │   │
+   │  └────────────────────────────────────────────────┘   │
+   └──────────────────────────────────────────────────────┘
+   │  ...repeated for each stage...
+   │
+   Global avg pool  →  LayerNorm  →  Linear  →  logits
+```
+
+### Block vs. grid attention
+
+```
+Feature map  (H × W)
+
+Block attention:          Grid attention:
+┌──┬──┬──┬──┐            ┌──┬──┬──┬──┐
+│██│██│  │  │            │█ │ █│ █│█ │
+├──┼──┼──┼──┤            ├──┼──┼──┼──┤
+│██│██│  │  │            │ █│█ │█ │ █│
+├──┼──┼──┼──┤            ├──┼──┼──┼──┤
+│  │  │██│██│            │█ │ █│ █│█ │
+├──┼──┼──┼──┤            ├──┼──┼──┼──┤
+│  │  │██│██│            │ █│█ │█ │ █│
+└──┴──┴──┴──┘            └──┴──┴──┴──┘
+Each window attends       Each strided cell
+to itself locally         attends globally
+```
+
+## MaxViT with registers
+
+A second variant at `vit_pytorch/max_vit_with_registers.py` adds learnable register tokens to each attention step. Register tokens have been shown to stabilise attention maps and reduce artefacts in dense prediction tasks.
+
+```python
+import torch
+from vit_pytorch.max_vit_with_registers import MaxViT
+
+v = MaxViT(
+    num_classes = 1000,
+    dim_conv_stem = 64,
+    dim = 96,
+    dim_head = 32,
+    depth = (2, 2, 5, 2),
+    window_size = 7,
+    mbconv_expansion_rate = 4,
+    mbconv_shrinkage_rate = 0.25,
+    dropout = 0.1,
+    num_register_tokens = 4,  # register tokens prepended to each attention window
+)
+
+img = torch.randn(2, 3, 224, 224)
+preds = v(img)  # (2, 1000)
+```
+
+<Tip>
+For generative model use cases, MaxViT works best as a discriminator when the generator produces images at a resolution that is a multiple of `window_size` (e.g. 224 with `window_size=7`). The hierarchical pyramid structure ensures gradient flow even at high resolutions.
+</Tip>

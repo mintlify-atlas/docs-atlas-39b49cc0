@@ -1,0 +1,220 @@
+---
+title: 'NaViT — Native Resolution Vision Transformer'
+description: 'Vision Transformer that trains on variable-resolution, variable-aspect-ratio images packed into a single sequence, from the "Patch n\' Pack: NaViT" paper.'
+---
+
+NaViT ("Native Resolution ViT") removes the fixed-resolution constraint of standard ViT by packing images of arbitrary size and aspect ratio into a single batch sequence. Rather than resizing every image to a fixed grid, NaViT extracts patches at each image's native resolution, packs multiple images into a single sequence, and uses attention masking to ensure each image only attends to its own patches. Factorized 2D positional embeddings, query-key normalization (RMSNorm), attention pooling per image, and optional token dropout are the key architectural additions. The result is significantly faster training and improved accuracy, especially when the training set contains images with diverse shapes.
+
+## Installation
+
+```bash
+pip install vit-pytorch
+```
+
+## Two variants
+
+NaViT ships in two implementations that share the same interface but differ in how they handle variable-length sequences internally.
+
+<Tabs>
+  <Tab title="Standard (na_vit)">
+    Uses explicit padding and attention masking to pack images of different resolutions into a fixed-size batch tensor. Compatible with all PyTorch versions.
+
+    Input format: `List[List[Tensor]]` — a list of groups, where each group is a list of `(C, H, W)` tensors that will be packed into a single sequence.
+
+    ```python
+    import torch
+    from vit_pytorch.na_vit import NaViT
+
+    v = NaViT(
+        image_size = 256,
+        patch_size = 32,
+        num_classes = 1000,
+        dim = 1024,
+        depth = 6,
+        heads = 16,
+        mlp_dim = 2048,
+        dropout = 0.1,
+        emb_dropout = 0.1,
+        token_dropout_prob = 0.1  # drop 10% of tokens during training
+    )
+
+    # 5 images of different resolutions, manually grouped into batch elements
+    images = [
+        [torch.randn(3, 256, 256), torch.randn(3, 128, 128)],
+        [torch.randn(3, 128, 256), torch.randn(3, 256, 128)],
+        [torch.randn(3, 64, 256)]
+    ]
+
+    preds = v(images)  # (5, 1000) — one prediction per image
+    ```
+  </Tab>
+  <Tab title="Nested tensor (na_vit_nested_tensor)">
+    Uses PyTorch's native nested (jagged) tensor support to avoid explicit padding and masking entirely, producing cleaner code and potentially better GPU utilisation.
+
+    Input format: `List[Tensor]` — a flat list of `(C, H, W)` tensors with different resolutions.
+
+    <Warning>Requires PyTorch >= 2.5. The implementation prints a warning at construction time if the installed version is older.</Warning>
+
+    ```python
+    import torch
+    from vit_pytorch.na_vit_nested_tensor import NaViT
+
+    v = NaViT(
+        image_size = 256,
+        patch_size = 32,
+        num_classes = 1000,
+        dim = 1024,
+        depth = 6,
+        heads = 16,
+        mlp_dim = 2048,
+        dropout = 0.,
+        emb_dropout = 0.,
+        token_dropout_prob = 0.1
+    )
+
+    # 5 images of different resolutions — flat List[Tensor]
+    images = [
+        torch.randn(3, 256, 256), torch.randn(3, 128, 128),
+        torch.randn(3, 128, 256), torch.randn(3, 256, 128),
+        torch.randn(3, 64, 256)
+    ]
+
+    preds = v(images)
+
+    assert preds.shape == (5, 1000)
+    ```
+  </Tab>
+</Tabs>
+
+## Auto-grouping images
+
+The standard variant can automatically group a flat list of images into sequences that do not exceed a maximum token budget. Pass `group_images=True` to the `forward` call:
+
+```python
+images = [
+    torch.randn(3, 256, 256),
+    torch.randn(3, 128, 128),
+    torch.randn(3, 128, 256),
+    torch.randn(3, 256, 128),
+    torch.randn(3, 64, 256)
+]
+
+preds = v(
+    images,
+    group_images = True,
+    group_max_seq_len = 64
+)  # (5, 1000)
+```
+
+<Note>
+  `group_images=True` is only available in the standard `na_vit` variant. The nested tensor variant accepts a flat `List[Tensor]` directly without manual grouping.
+</Note>
+
+## Parameters
+
+The parameter sets for both variants are nearly identical. Differences are noted inline.
+
+<ParamField path="image_size" type="int | tuple[int, int]" required>
+  Maximum image height and width used to size the factorized positional embedding tables. Each image passed at inference can be any resolution whose dimensions are divisible by `patch_size`, up to this maximum.
+</ParamField>
+
+<ParamField path="patch_size" type="int" required>
+  Square patch size. Every image dimension (height and width) must be divisible by this value.
+</ParamField>
+
+<ParamField path="num_classes" type="int" required>
+  Number of output classes. One logit vector of length `num_classes` is produced per input image.
+</ParamField>
+
+<ParamField path="dim" type="int" required>
+  Token embedding dimension and Transformer hidden size.
+</ParamField>
+
+<ParamField path="depth" type="int" required>
+  Number of Transformer encoder blocks.
+</ParamField>
+
+<ParamField path="heads" type="int" required>
+  Number of attention heads in each self-attention layer.
+</ParamField>
+
+<ParamField path="mlp_dim" type="int" required>
+  Hidden dimension of the feed-forward sublayer.
+</ParamField>
+
+<ParamField path="channels" type="int" default="3">
+  Number of image channels expected in every input tensor.
+</ParamField>
+
+<ParamField path="dim_head" type="int" default="64">
+  Dimensionality per attention head.
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout probability inside attention and feed-forward layers.
+</ParamField>
+
+<ParamField path="emb_dropout" type="float" default="0.0">
+  Dropout probability applied to patch embeddings after positional encoding.
+</ParamField>
+
+<ParamField path="token_dropout_prob" type="float | callable | None" default="None">
+  Probability of randomly dropping patch tokens during training, used to reduce sequence length and improve efficiency. Accepts:
+
+  - `None` — no token dropout.
+  - `float` in `[0, 1)` — constant dropout probability for all images.
+  - `callable(height, width) -> float` — (standard variant only) a function that returns a dropout probability per-image based on its pixel dimensions.
+</ParamField>
+
+<ParamField path="qk_rmsnorm" type="boolean" default="true">
+  (Nested tensor variant only.) Whether to apply query-key RMSNorm for attention stability, as described in the ViT-22B paper. Set to `False` to disable.
+</ParamField>
+
+## Input and output format
+
+| Variant | Input type | Output shape |
+|---|---|---|
+| `na_vit` | `List[List[Tensor]]` (grouped) or `List[Tensor]` (ungrouped, triggers auto-wrap) | `(total_images, num_classes)` |
+| `na_vit_nested_tensor` | `List[Tensor]` | `(total_images, num_classes)` |
+
+Each `Tensor` must have shape `(channels, height, width)` with `channels` matching the `channels` constructor argument.
+
+## Architecture overview
+
+<Steps>
+  <Step title="Patch extraction and embedding">
+    Each image is split into non-overlapping square patches of size `patch_size × patch_size`. Patches are flattened and projected through LayerNorm → Linear → LayerNorm to dimension `dim`.
+  </Step>
+  <Step title="Factorized 2D positional embedding">
+    Two separate learnable embedding tables — one for patch row indices, one for patch column indices — are summed to form the positional embedding for each patch. This factorization allows the model to generalise to any resolution within the `image_size` bounds.
+  </Step>
+  <Step title="Sequence packing and masking">
+    Multiple images are concatenated into a single sequence. An attention mask ensures each image's patches attend only to other patches from the same image. In the nested tensor variant this is handled natively by the jagged tensor layout.
+  </Step>
+  <Step title="Transformer encoder">
+    `depth` Transformer blocks with pre-norm attention (using RMSNorm on queries and keys) and feed-forward layers process the packed sequence.
+  </Step>
+  <Step title="Attention pooling per image">
+    A learned query vector is cross-attended against each image's token representations to pool a single fixed-size embedding per image, replacing the `[CLS]` token used in standard ViT.
+  </Step>
+  <Step title="Classification head">
+    LayerNorm → Linear produces `num_classes` logits for each image.
+  </Step>
+</Steps>
+
+## Reference
+
+<CardGroup cols={2}>
+  <Card title="Patch n' Pack: NaViT" icon="file-lines" href="https://arxiv.org/abs/2307.06304">
+    Dehghani et al., 2023 — variable-resolution Vision Transformer training.
+  </Card>
+  <Card title="Source code (standard)" icon="code" href="https://github.com/lucidrains/vit-pytorch/blob/main/vit_pytorch/na_vit.py">
+    `vit_pytorch/na_vit.py` on GitHub.
+  </Card>
+  <Card title="Source code (nested tensor)" icon="code" href="https://github.com/lucidrains/vit-pytorch/blob/main/vit_pytorch/na_vit_nested_tensor.py">
+    `vit_pytorch/na_vit_nested_tensor.py` on GitHub.
+  </Card>
+  <Card title="PyTorch nested tensors" icon="book" href="https://pytorch.org/tutorials/prototype/nestedtensor.html">
+    PyTorch documentation for the jagged tensor backend used by the nested tensor variant.
+  </Card>
+</CardGroup>

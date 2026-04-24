@@ -1,0 +1,235 @@
+---
+title: 'CCT: Compact Transformer for Small Datasets'
+description: 'CCT swaps patch projection for a convolutional tokenizer and uses sequence pooling, achieving strong accuracy on small datasets without large-scale pretraining.'
+---
+
+Standard Vision Transformers require large datasets or heavy regularisation to learn meaningful representations, because the patch-based tokenizer discards spatial structure that convolutional networks encode naturally. CCT (Compact Transformers) addresses this with two changes: a convolutional tokenizer replaces the patch-projection stem, and sequence pooling replaces the class token. The convolutional tokenizer produces overlapping tokens with local structure baked in, and sequence pooling aggregates them with a learned attention-weighted sum instead of relying on a single fixed CLS vector. Together these changes let CCT train effectively on CIFAR-10 and CIFAR-100 without the ImageNet pre-training that typical ViT variants require. A 3D variant (`cct_3d`) extends the tokenizer to volumetric data for video and medical imaging tasks.
+
+<CardGroup cols={2}>
+  <Card title="Paper" icon="file-lines" href="https://arxiv.org/abs/2104.05704">
+    "Escaping the Big Data Paradigm with Compact Transformers"
+  </Card>
+  <Card title="Official repository" icon="github" href="https://github.com/SHI-Labs/Compact-Transformers">
+    SHI-Labs/Compact-Transformers — pretrained checkpoints and training recipes
+  </Card>
+</CardGroup>
+
+## Key innovations
+
+<CardGroup cols={2}>
+  <Card title="Convolutional tokenizer" icon="grid-2">
+    One or more Conv2d layers with optional MaxPool replace the linear patch projection, producing overlapping tokens that preserve local spatial structure.
+  </Card>
+  <Card title="Sequence pooling" icon="filter">
+    A small linear layer computes per-token attention weights, and the output is the weighted sum of all token embeddings — no CLS token required.
+  </Card>
+  <Card title="Stochastic depth" icon="shuffle">
+    Each transformer encoder layer drops entire residual paths with linearly increasing probability, acting as a strong implicit regulariser for small datasets.
+  </Card>
+  <Card title="Pre-defined model sizes" icon="sliders">
+    Seven fixed configurations (`cct_2` through `cct_16`) set depth, heads, MLP ratio, and embedding dim so you only need to specify the dataset-specific arguments.
+  </Card>
+</CardGroup>
+
+## Installation
+
+```bash
+pip install vit-pytorch
+```
+
+## Usage
+
+<Tabs>
+  <Tab title="2D images">
+    ### Custom CCT
+
+    Build a CCT with full control over every hyperparameter:
+
+    ```python
+    import torch
+    from vit_pytorch.cct import CCT
+
+    cct = CCT(
+        img_size = (224, 448),
+        embedding_dim = 384,
+        n_conv_layers = 2,
+        kernel_size = 7,
+        stride = 2,
+        padding = 3,
+        pooling_kernel_size = 3,
+        pooling_stride = 2,
+        pooling_padding = 1,
+        num_layers = 14,
+        num_heads = 6,
+        mlp_ratio = 3.,
+        num_classes = 1000,
+        positional_embedding = 'learnable',  # 'sine' | 'learnable' | 'none'
+    )
+
+    img = torch.randn(1, 3, 224, 448)
+    pred = cct(img)  # (1, 1000)
+    ```
+
+    ### Pre-defined model (`cct_14`)
+
+    Use one of the seven pre-defined configurations. The factory function fixes `num_layers`, `num_heads`, `mlp_ratio`, and `embedding_dim`; you provide the remaining arguments:
+
+    ```python
+    import torch
+    from vit_pytorch.cct import cct_14
+
+    cct = cct_14(
+        img_size = 224,
+        n_conv_layers = 1,
+        kernel_size = 7,
+        stride = 2,
+        padding = 3,
+        pooling_kernel_size = 3,
+        pooling_stride = 2,
+        pooling_padding = 1,
+        num_classes = 1000,
+        positional_embedding = 'learnable',
+    )
+
+    img = torch.randn(1, 3, 224, 224)
+    pred = cct(img)  # (1, 1000)
+    ```
+
+    Available pre-defined functions and their fixed hyperparameters:
+
+    | Function | `num_layers` | `num_heads` | `mlp_ratio` | `embedding_dim` |
+    |---|---|---|---|---|
+    | `cct_2` | 2 | 2 | 1 | 128 |
+    | `cct_4` | 4 | 2 | 1 | 128 |
+    | `cct_6` | 6 | 4 | 2 | 256 |
+    | `cct_7` | 7 | 4 | 2 | 256 |
+    | `cct_8` | 8 | 4 | 2 | 256 |
+    | `cct_14` | 14 | 6 | 3 | 384 |
+    | `cct_16` | 16 | 6 | 3 | 384 |
+  </Tab>
+  <Tab title="3D volumes">
+    The `cct_3d` module extends CCT to volumetric data by replacing the 2D convolutional tokenizer with a `Conv3d`-based tokenizer. The transformer and sequence pooling are identical to the 2D version.
+
+    ```python
+    import torch
+    from vit_pytorch.cct_3d import CCT
+
+    cct = CCT(
+        img_size = 224,
+        num_frames = 8,           # temporal depth of the input volume
+        embedding_dim = 256,
+        n_conv_layers = 1,
+        kernel_size = 7,
+        stride = 2,
+        padding = 3,
+        frame_kernel_size = 3,    # kernel size along the temporal dimension
+        frame_stride = 1,
+        pooling_kernel_size = 3,
+        pooling_stride = 2,
+        pooling_padding = 1,
+        num_layers = 6,
+        num_heads = 4,
+        mlp_ratio = 2.,
+        num_classes = 400,        # e.g. Kinetics-400 action classes
+        positional_embedding = 'sine',
+    )
+
+    video = torch.randn(1, 3, 8, 224, 224)  # (batch, channels, frames, H, W)
+    pred = cct(video)  # (1, 400)
+    ```
+
+    <Note>
+    The 3D variant also exports `cct_2` through `cct_16` factory functions. Import them from `vit_pytorch.cct_3d` to use volumetric pre-defined configs.
+    </Note>
+  </Tab>
+</Tabs>
+
+## Parameters
+
+<ParamField path="img_size" type="number | tuple[number, number]" required>
+  Spatial input size. Pass an integer for a square image or a `(height, width)` tuple for a rectangular one.
+</ParamField>
+
+<ParamField path="embedding_dim" type="number" default="768">
+  Output channel width of the convolutional tokenizer, which becomes the transformer model dimension.
+</ParamField>
+
+<ParamField path="n_conv_layers" type="number" default="1">
+  Number of Conv2d layers in the tokenizer. More layers increase the effective receptive field before attention. Each layer is followed by a ReLU and a MaxPool2d.
+</ParamField>
+
+<ParamField path="kernel_size" type="number" default="7">
+  Spatial kernel size for every convolution in the tokenizer.
+</ParamField>
+
+<ParamField path="stride" type="number" default="2">
+  Convolution stride in the tokenizer. Controls the token density: a larger stride produces fewer, coarser tokens.
+</ParamField>
+
+<ParamField path="padding" type="number" default="3">
+  Zero-padding added around the input before each tokenizer convolution.
+</ParamField>
+
+<ParamField path="pooling_kernel_size" type="number" default="3">
+  Kernel size of the MaxPool2d layer applied after each tokenizer convolution.
+</ParamField>
+
+<ParamField path="pooling_stride" type="number" default="2">
+  Stride of the MaxPool2d layer in the tokenizer.
+</ParamField>
+
+<ParamField path="pooling_padding" type="number" default="1">
+  Padding of the MaxPool2d layer in the tokenizer.
+</ParamField>
+
+<ParamField path="num_layers" type="number" default="12">
+  Number of transformer encoder layers. Set automatically by the pre-defined model functions.
+</ParamField>
+
+<ParamField path="num_heads" type="number" default="12">
+  Number of attention heads in each transformer encoder layer. Set automatically by the pre-defined model functions.
+</ParamField>
+
+<ParamField path="mlp_ratio" type="number" default="4.0">
+  Ratio by which `embedding_dim` is expanded inside the feed-forward sub-layer: `hidden_dim = int(embedding_dim * mlp_ratio)`.
+</ParamField>
+
+<ParamField path="num_classes" type="number" default="1000">
+  Number of output classes for the linear classification head.
+</ParamField>
+
+<ParamField path="positional_embedding" type="string" default="sine">
+  Positional encoding strategy for the token sequence. One of:
+
+  - `'sine'` — fixed sinusoidal encodings (not learned, requires `img_size` to be set).
+  - `'learnable'` — initialised from a truncated normal and optimised end-to-end.
+  - `'none'` — no positional information added; the model relies on the convolutional tokenizer for spatial context.
+</ParamField>
+
+## Output shape
+
+`Tensor[batch, num_classes]`
+
+## Architecture overview
+
+```
+Input  (B, 3, H, W)
+   │
+   ┌──────────────────────────────────┐
+   │  Convolutional tokenizer          │
+   │  Conv2d ─► ReLU ─► MaxPool2d  ×n │
+   └──────────────┬───────────────────┘
+                  │  (B, seq_len, embedding_dim)
+   Positional embedding (optional)
+                  │
+   TransformerEncoderLayer ×num_layers
+   (Pre-LayerNorm, GELU, stochastic depth)
+                  │
+   Sequence pooling  (attention-weighted sum over seq_len)
+                  │
+   Linear head  →  logits  (B, num_classes)
+```
+
+<Tip>
+For small datasets (CIFAR-10/100, Tiny-ImageNet) the `cct_7` configuration with `positional_embedding='learnable'` and a cosine learning rate schedule reproduces the results reported in the paper without ImageNet pre-training.
+</Tip>

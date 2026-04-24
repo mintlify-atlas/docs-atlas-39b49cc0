@@ -1,0 +1,45 @@
+---
+title: "Vision Transformers for PyTorch: ViT Library Overview"
+description: "vit-pytorch provides paper-faithful PyTorch implementations of 30+ Vision Transformer variants, self-supervised methods, and inspection utilities."
+---
+
+vit-pytorch is a PyTorch library maintained by [lucidrains](https://github.com/lucidrains) that implements the original Vision Transformer (ViT) and more than 30 architectural variants in clean, readable code. The library is designed for researchers who want to experiment with ViT architectures and practitioners who need reliable reference implementations they can adapt for classification, pretraining, and fine-tuning tasks.
+
+## Background
+
+The original ViT was introduced in ["An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale"](https://openreview.net/pdf?id=YicbFdNTTy) (Dosovitskiy et al., 2020). The paper demonstrated that a pure transformer — applied directly to sequences of image patches — can match or exceed convolutional networks on image classification when trained on sufficient data. This was a significant result: before ViT, transformers had been largely confined to NLP tasks.
+
+The core idea is straightforward. An image is divided into fixed-size patches (for example, 16×16 pixels). Each patch is flattened and linearly projected into an embedding vector, producing a sequence of tokens. A standard transformer encoder then processes this sequence, and a classification head reads from a learnable `[CLS]` token appended to the sequence.
+
+## What's in vit-pytorch
+
+The library covers a broad range of published work organized into three areas:
+
+**Supervised classification models** — From the base `ViT` and the simplified `SimpleViT` to efficient and hierarchical variants like `LeViT`, `MobileViT`, `MaxViT`, `CrossViT`, `NesT`, `Twins SVT`, `CrossFormer`, `CvT`, `CaiT`, `T2T-ViT`, `CCT`, and more. Video and volumetric variants (`ViT-3D`, `ViViT`) extend the architecture to spatiotemporal inputs.
+
+**Self-supervised pretraining** — Wrappers and trainers for `MAE` (Masked Autoencoder), `DINO`, `SimMIM`, `MPP` (Masked Patch Prediction), and `MP3` (Masked Position Prediction) let you pretrain any compatible ViT backbone on unlabeled image data before fine-tuning.
+
+**Utilities** — `Recorder` and `Extractor` wrappers give you access to post-softmax attention maps and intermediate patch embeddings without modifying the underlying model code.
+
+## Who it's for
+
+vit-pytorch is aimed at two groups. Researchers who want to reproduce ViT results, compare architectural choices, or prototype new ideas on top of clean reference implementations. And ML practitioners who need a drop-in ViT backbone for a supervised classification or pretraining pipeline without writing the transformer code from scratch.
+
+The library does not ship pretrained weights. For pretrained checkpoints, see [timm (pytorch-image-models)](https://github.com/rwightman/pytorch-image-models).
+
+## Navigate the docs
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Install the package and classify your first batch of images in under five minutes.
+  </Card>
+  <Card title="Model reference" icon="book" href="/models/vit">
+    Full parameter documentation and usage examples for every model in the library.
+  </Card>
+  <Card title="Training" icon="brain" href="/training/supervised">
+    Supervised training, self-supervised pretraining with MAE and DINO, and knowledge distillation.
+  </Card>
+  <Card title="Utilities" icon="wrench" href="/utilities/accessing-attention">
+    Extract attention maps and patch embeddings from any ViT with the Recorder and Extractor wrappers.
+  </Card>
+</CardGroup>

@@ -1,0 +1,193 @@
+---
+title: "CrossViT: Cross-Attention Multi-Scale Vision Transformer"
+description: "Dual-branch ViT that fuses small-patch and large-patch tokens via cross-attention at every multi-scale encoding block for richer image representations."
+---
+
+CrossViT runs two Vision Transformer branches in parallel — one processing the image with a small patch size (high resolution) and the other with a large patch size (low resolution). After each independent encoding block, the CLS token from each branch cross-attends to the patch tokens of the other, exchanging semantic information across scales. The final prediction averages the logits from both branches. This architecture was introduced in [CrossViT: Cross-Attention Multi-Scale Vision Transformer for Image Classification](https://arxiv.org/abs/2103.14899).
+
+<CardGroup cols={2}>
+  <Card title="Paper" icon="file-lines" href="https://arxiv.org/abs/2103.14899">
+    CrossViT: Cross-Attention Multi-Scale Vision Transformer for Image Classification
+  </Card>
+  <Card title="Source" icon="code" href="https://github.com/lucidrains/vit-pytorch/blob/main/vit_pytorch/cross_vit.py">
+    vit_pytorch/cross_vit.py
+  </Card>
+</CardGroup>
+
+## How it works
+
+<Tabs>
+  <Tab title="Architecture">
+    CrossViT interleaves three components at each of its `depth` multi-scale encoding blocks:
+
+    1. **Small-patch encoder** — a standard Transformer applied to the high-resolution token stream (`sm_dim`).
+    2. **Large-patch encoder** — a standard Transformer applied to the low-resolution token stream (`lg_dim`).
+    3. **CrossTransformer** — each branch's CLS token attends to the other branch's patch tokens (`cross_attn_depth` layers). A linear projection is applied when `sm_dim ≠ lg_dim` so that dimensions always match during cross-attention.
+
+    After all encoding blocks, the small-branch CLS token and the large-branch CLS token are each passed through their own MLP head. The two sets of logits are added element-wise to produce the final prediction.
+  </Tab>
+  <Tab title="Key innovations">
+    - **Dual-scale tokenization**: Two independent patch embeddings with separate learnable positional encodings and CLS tokens are computed from the same input image.
+    - **Cross-attention fusion**: Only the CLS tokens cross-attend (not all patch tokens), keeping the information exchange efficient. The attending CLS token always includes itself as a key/value so it retains its own context.
+    - **Dimension projection**: `ProjectInOut` wraps each cross-attention layer with optional linear projections, allowing the two branches to have different hidden dimensions.
+  </Tab>
+</Tabs>
+
+## Usage
+
+```python
+import torch
+from vit_pytorch.cross_vit import CrossViT
+
+v = CrossViT(
+    image_size = 256,
+    num_classes = 1000,
+    depth = 4,               # number of multi-scale encoding blocks
+    sm_dim = 192,            # high res dimension
+    sm_patch_size = 16,      # high res patch size (should be smaller than lg_patch_size)
+    sm_enc_depth = 2,        # high res depth
+    sm_enc_heads = 8,        # high res heads
+    sm_enc_mlp_dim = 2048,   # high res feedforward dimension
+    lg_dim = 384,            # low res dimension
+    lg_patch_size = 64,      # low res patch size
+    lg_enc_depth = 3,        # low res depth
+    lg_enc_heads = 8,        # low res heads
+    lg_enc_mlp_dim = 2048,   # low res feedforward dimensions
+    cross_attn_depth = 2,    # cross attention rounds
+    cross_attn_heads = 8,    # cross attention heads
+    dropout = 0.1,
+    emb_dropout = 0.1
+)
+
+img = torch.randn(1, 3, 256, 256)
+
+pred = v(img) # (1, 1000)
+```
+
+## Parameters
+
+### Shared
+
+<ParamField path="image_size" type="int" required>
+  Height and width of the input image in pixels. Must be divisible by both `sm_patch_size` and `lg_patch_size`.
+</ParamField>
+
+<ParamField path="num_classes" type="int" required>
+  Number of output classes. Logits from both branches are summed before returning.
+</ParamField>
+
+<ParamField path="depth" type="int" required>
+  Number of multi-scale encoding blocks. Each block runs both encoders and one cross-attention exchange.
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.1">
+  Dropout rate applied inside the attention and feedforward layers of both encoders.
+</ParamField>
+
+<ParamField path="emb_dropout" type="float" default="0.1">
+  Dropout rate applied to the patch embeddings immediately after positional encoding is added.
+</ParamField>
+
+### Small-patch branch
+
+<ParamField path="sm_dim" type="int" required>
+  Token dimension for the small-patch (high-resolution) branch.
+</ParamField>
+
+<ParamField path="sm_patch_size" type="int" default="12">
+  Patch size for the high-resolution branch. Smaller values produce more tokens with finer detail.
+</ParamField>
+
+<ParamField path="sm_enc_depth" type="int" default="1">
+  Number of Transformer layers inside each small-branch encoder block.
+</ParamField>
+
+<ParamField path="sm_enc_heads" type="int" default="8">
+  Number of attention heads in the small-branch encoder.
+</ParamField>
+
+<ParamField path="sm_enc_mlp_dim" type="int" default="2048">
+  Hidden dimension of the feedforward network in the small-branch encoder.
+</ParamField>
+
+### Large-patch branch
+
+<ParamField path="lg_dim" type="int" required>
+  Token dimension for the large-patch (low-resolution) branch.
+</ParamField>
+
+<ParamField path="lg_patch_size" type="int" default="16">
+  Patch size for the low-resolution branch. Larger values produce fewer tokens with coarser context.
+</ParamField>
+
+<ParamField path="lg_enc_depth" type="int" default="4">
+  Number of Transformer layers inside each large-branch encoder block.
+</ParamField>
+
+<ParamField path="lg_enc_heads" type="int" default="8">
+  Number of attention heads in the large-branch encoder.
+</ParamField>
+
+<ParamField path="lg_enc_mlp_dim" type="int" default="2048">
+  Hidden dimension of the feedforward network in the large-branch encoder.
+</ParamField>
+
+### Cross-attention
+
+<ParamField path="cross_attn_depth" type="int" default="2">
+  Number of cross-attention layers in the CrossTransformer applied between the two branches at each multi-scale encoding block.
+</ParamField>
+
+<ParamField path="cross_attn_heads" type="int" default="8">
+  Number of attention heads used for the cross-attention layers.
+</ParamField>
+
+## Extracting embeddings
+
+CrossViT's multi-scale encoder outputs two separate embedding streams — one per branch. You can access them using the `Extractor` utility.
+
+<Note>
+  The `Extractor` wrapper intercepts the output of the named layer and returns it alongside the model logits. See [Accessing embeddings](/utilities/accessing-embeddings) for full details.
+</Note>
+
+```python
+import torch
+from vit_pytorch.cross_vit import CrossViT
+from vit_pytorch.extractor import Extractor
+
+v = CrossViT(
+    image_size = 256,
+    num_classes = 1000,
+    depth = 4,
+    sm_dim = 192,
+    sm_patch_size = 16,
+    sm_enc_depth = 2,
+    sm_enc_heads = 8,
+    sm_enc_mlp_dim = 2048,
+    lg_dim = 384,
+    lg_patch_size = 64,
+    lg_enc_depth = 3,
+    lg_enc_heads = 8,
+    lg_enc_mlp_dim = 2048,
+    cross_attn_depth = 2,
+    cross_attn_heads = 8,
+    dropout = 0.1,
+    emb_dropout = 0.1
+)
+
+# wrap the CrossViT — extract from the multi-scale encoder output
+v = Extractor(v, layer_name = 'multi_scale_encoder')
+
+img = torch.randn(1, 3, 256, 256)
+logits, embeddings = v(img)
+
+# embeddings is a tuple of (small, large) token tensors
+# each includes one CLS token
+# embeddings[0]: (1, n_sm_patches + 1, sm_dim)
+# embeddings[1]: (1, n_lg_patches + 1, lg_dim)
+print(embeddings)  # ((1, 257, 192), (1, 17, 384))
+```
+
+<Tip>
+  The small-patch branch produces more tokens than the large-patch branch. For `image_size=256`, `sm_patch_size=16` yields 256 patch tokens and `lg_patch_size=64` yields 16 patch tokens (plus one CLS each).
+</Tip>

@@ -1,0 +1,237 @@
+---
+title: 'MAE: Masked Autoencoders for ViT Pretraining'
+description: 'Pretrain a Vision Transformer with Masked Autoencoders (MAE). The encoder sees only unmasked patches; a lightweight decoder reconstructs the missing pixels.'
+---
+
+Masked Autoencoders (MAE), introduced by Kaiming He et al. in [*Masked Autoencoders Are Scalable Vision Learners*](https://arxiv.org/abs/2111.06377), offer a simple yet highly effective recipe for self-supervised pretraining of Vision Transformers. The key insight is aggressive masking: 75% of patches are hidden from the encoder, which must then learn rich representations to allow a small decoder to reconstruct the missing pixel values. After pretraining, the decoder is discarded and the encoder is fine-tuned on downstream tasks.
+
+<CardGroup cols={2}>
+  <Card title="Paper" icon="file-lines" href="https://arxiv.org/abs/2111.06377">
+    Masked Autoencoders Are Scalable Vision Learners — He et al., 2021
+  </Card>
+  <Card title="Source" icon="code" href="https://github.com/lucidrains/vit-pytorch/blob/main/vit_pytorch/mae.py">
+    `vit_pytorch/mae.py`
+  </Card>
+</CardGroup>
+
+## How MAE works
+
+1. The input image is divided into a grid of non-overlapping patches.
+2. A large random subset of patches (75% by default) is masked out.
+3. The ViT encoder attends only to the **unmasked** tokens, which dramatically reduces compute.
+4. A small Transformer decoder receives the encoded tokens plus learnable mask tokens (with positional embeddings) and predicts the raw pixel values of every masked patch.
+5. Training minimises mean-squared error between predicted and actual pixel values on the masked patches only.
+6. After pretraining, the decoder is thrown away and the encoder alone is saved for downstream use.
+
+## Installation
+
+```bash
+pip install vit-pytorch
+```
+
+## Usage
+
+<Tabs>
+  <Tab title="MAE">
+    Construct a standard `ViT`, wrap it in `MAE`, then run images through the trainer. After training, save only the ViT weights.
+
+    ```python
+    import torch
+    from vit_pytorch import ViT, MAE
+
+    v = ViT(
+        image_size = 256,
+        patch_size = 32,
+        num_classes = 1000,
+        dim = 1024,
+        depth = 6,
+        heads = 8,
+        mlp_dim = 2048
+    )
+
+    mae = MAE(
+        encoder = v,
+        masking_ratio = 0.75,   # the paper recommended 75% masked patches
+        decoder_dim = 512,      # paper showed good results with just 512
+        decoder_depth = 6       # anywhere from 1 to 8
+    )
+
+    images = torch.randn(8, 3, 256, 256)
+
+    loss = mae(images)
+    loss.backward()
+
+    # do the above in a for loop many times with a lot of images
+    # and your vision transformer will learn
+
+    # save your improved vision transformer
+    torch.save(v.state_dict(), './trained-vit.pt')
+    ```
+
+    <Tip>
+      The paper found a masking ratio of **0.75** to work best — much higher than what BERT-style models use for text. The intuition is that images are far more spatially redundant than language, so the model must mask aggressively to avoid trivially filling in patches from neighbouring context.
+    </Tip>
+  </Tab>
+
+  <Tab title="MPP (Masked Patch Prediction)">
+    Masked Patch Prediction is an alternative pretraining objective from the original ViT paper. Instead of reconstructing raw pixel values it predicts a discretised colour class for each masked patch, framing the task as classification.
+
+    ```python
+    import torch
+    from vit_pytorch import ViT
+    from vit_pytorch.mpp import MPP
+
+    model = ViT(
+        image_size = 256,
+        patch_size = 32,
+        num_classes = 1000,
+        dim = 1024,
+        depth = 6,
+        heads = 8,
+        mlp_dim = 2048,
+        dropout = 0.1,
+        emb_dropout = 0.1
+    )
+
+    mpp_trainer = MPP(
+        transformer = model,
+        patch_size = 32,
+        dim = 1024,
+        mask_prob = 0.15,          # probability of using token in masked prediction task
+        random_patch_prob = 0.30,  # probability of randomly replacing a token being used for mpp
+        replace_prob = 0.50,       # probability of replacing a token being used for mpp with the mask token
+    )
+
+    opt = torch.optim.Adam(mpp_trainer.parameters(), lr=3e-4)
+
+    def sample_unlabelled_images():
+        return torch.FloatTensor(20, 3, 256, 256).uniform_(0., 1.)
+
+    for _ in range(100):
+        images = sample_unlabelled_images()
+        loss = mpp_trainer(images)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+
+    # save your improved network
+    torch.save(model.state_dict(), './pretrained-net.pt')
+    ```
+  </Tab>
+
+  <Tab title="MP3 (Masked Position Prediction)">
+    MP3 (Masked Position Prediction Pre-Training) is a more recent and more compute-efficient alternative to MAE. Instead of reconstructing pixel values it trains the model to predict the **position** of each masked patch using cross-attention between masked queries and unmasked key/value pairs. It ships with its own `ViT` variant that supports cross-attention in the Transformer layers.
+
+    ```python
+    import torch
+    from vit_pytorch.mp3 import ViT, MP3
+
+    v = ViT(
+        num_classes = 1000,
+        image_size = 256,
+        patch_size = 8,
+        dim = 1024,
+        depth = 6,
+        heads = 8,
+        mlp_dim = 2048,
+        dropout = 0.1,
+    )
+
+    mp3 = MP3(
+        vit = v,
+        masking_ratio = 0.75
+    )
+
+    images = torch.randn(8, 3, 256, 256)
+
+    loss = mp3(images)
+    loss.backward()
+
+    # do the above in a for loop many times with a lot of images
+    # and your vision transformer will learn
+
+    # save your improved vision transformer
+    torch.save(v.state_dict(), './trained-vit.pt')
+    ```
+
+    <Note>
+      MP3 uses cross-attention so that masked tokens attend to unmasked tokens directly inside each Transformer block, rather than running a separate decoder network. This makes it more efficient than MAE at equivalent model scale.
+    </Note>
+  </Tab>
+</Tabs>
+
+## Parameters
+
+### `MAE`
+
+<ParamField path="encoder" type="ViT" required>
+  A `vit_pytorch.ViT` instance to be used as the encoder. MAE extracts patching functions, positional embeddings, and the transformer from this object. After pretraining, save this encoder's weights for downstream fine-tuning.
+</ParamField>
+
+<ParamField path="masking_ratio" type="float" default="0.75">
+  Fraction of patches to mask during pretraining. Must be strictly between 0 and 1. The paper recommends **0.75** — far higher than what is typical in NLP — because images contain much more spatial redundancy than text.
+</ParamField>
+
+<ParamField path="decoder_dim" type="int" required>
+  Hidden dimension of the decoder Transformer. The encoder and decoder dimensions are bridged by a linear projection, so the decoder can be much smaller than the encoder. The paper showed strong results with **512** even for large encoders.
+</ParamField>
+
+<ParamField path="decoder_depth" type="int" default="1">
+  Number of Transformer layers in the decoder. The paper found that anywhere from **1 to 8** works well; a shallow decoder forces the encoder to learn more powerful representations.
+</ParamField>
+
+<ParamField path="decoder_heads" type="int" default="8">
+  Number of attention heads in each decoder Transformer layer.
+</ParamField>
+
+<ParamField path="decoder_dim_head" type="int" default="64">
+  Dimensionality of each attention head in the decoder.
+</ParamField>
+
+### `MPP`
+
+<ParamField path="transformer" type="ViT" required>
+  The `ViT` model to pretrain.
+</ParamField>
+
+<ParamField path="patch_size" type="int" required>
+  Patch size used by the ViT. Must match the `patch_size` passed to `ViT`.
+</ParamField>
+
+<ParamField path="dim" type="int" required>
+  Model dimension. Must match the `dim` passed to `ViT`.
+</ParamField>
+
+<ParamField path="mask_prob" type="float" default="0.15">
+  Probability that any given patch is selected for the masked prediction task.
+</ParamField>
+
+<ParamField path="random_patch_prob" type="float" default="0.5">
+  Of the selected patches, the probability that a token is replaced by a randomly sampled patch rather than the mask token.
+</ParamField>
+
+<ParamField path="replace_prob" type="float" default="0.5">
+  Of the selected patches, the probability that a token is replaced by the learned mask token.
+</ParamField>
+
+<ParamField path="output_channel_bits" type="int" default="3">
+  Number of bits used to discretise each colour channel for the classification target.
+</ParamField>
+
+<ParamField path="channels" type="int" default="3">
+  Number of image channels (RGB = 3).
+</ParamField>
+
+<ParamField path="max_pixel_val" type="float" default="1.0">
+  Maximum pixel value before discretisation (assumes images are normalised to [0, 1]).
+</ParamField>
+
+### `MP3`
+
+<ParamField path="vit" type="ViT" required>
+  A `vit_pytorch.mp3.ViT` instance. Note that MP3 ships its own `ViT` class (`from vit_pytorch.mp3 import ViT`) which supports cross-attention.
+</ParamField>
+
+<ParamField path="masking_ratio" type="float" required>
+  Fraction of patches to mask. Must be strictly between 0 and 1.
+</ParamField>

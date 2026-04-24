@@ -1,0 +1,141 @@
+{
+  "projectType": "ai-ml",
+  "projectName": "ViT PyTorch",
+  "projectDescription": "A comprehensive PyTorch library implementing Vision Transformer (ViT) and 30+ variants for image and video classification, featuring self-supervised pretraining methods and efficient attention mechanisms.",
+  "theme": "luma",
+  "primaryColor": "#040404",
+  "lightColor": null,
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Guide",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/vision-transformers",
+              "concepts/patch-embeddings",
+              "concepts/attention-mechanisms"
+            ]
+          },
+          {
+            "group": "Training",
+            "pages": [
+              "training/supervised",
+              "training/self-supervised",
+              "training/distillation"
+            ]
+          },
+          {
+            "group": "Utilities",
+            "pages": [
+              "utilities/accessing-attention",
+              "utilities/accessing-embeddings",
+              "utilities/efficient-attention"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Model Reference",
+        "groups": [
+          {
+            "group": "Base Models",
+            "pages": [
+              "models/vit",
+              "models/simple-vit",
+              "models/navit"
+            ]
+          },
+          {
+            "group": "Efficient Variants",
+            "pages": [
+              "models/levit",
+              "models/mobile-vit",
+              "models/cct",
+              "models/maxvit"
+            ]
+          },
+          {
+            "group": "Hierarchical & Multi-Scale",
+            "pages": [
+              "models/crossvit",
+              "models/crossformer",
+              "models/nest",
+              "models/twins-svt",
+              "models/regionvit"
+            ]
+          },
+          {
+            "group": "Video & 3D",
+            "pages": [
+              "models/vit-3d",
+              "models/vivit"
+            ]
+          },
+          {
+            "group": "Self-Supervised Pretraining",
+            "pages": [
+              "models/mae",
+              "models/dino",
+              "models/simmim"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Original ViT and SimpleViT implementations faithful to the papers",
+    "30+ ViT variants including NaViT, MaxViT, CrossViT, MobileViT, and more",
+    "Self-supervised pretraining methods: MAE, DINO, SimMIM, MPP, MP3, EsViT",
+    "Knowledge distillation support via DistillableViT and DistillWrapper",
+    "3D/video transformers: ViT-3D, SimpleViT-3D, ViViT, CCT-3D",
+    "Attention visualization via Recorder and embedding extraction via Extractor",
+    "Plugin interface for custom efficient attention backends",
+    "NaViT with native nested tensor support for variable resolution inputs"
+  ],
+  "publicApiSurface": [
+    "ViT",
+    "SimpleViT",
+    "MAE",
+    "Dino",
+    "NaViT",
+    "DeepViT",
+    "CaiT",
+    "T2TViT",
+    "CCT",
+    "CrossViT",
+    "PiT",
+    "LeViT",
+    "CvT",
+    "TwinsSVT",
+    "CrossFormer",
+    "RegionViT",
+    "ScalableViT",
+    "SepViT",
+    "MaxViT",
+    "NesT",
+    "MobileViT",
+    "XCiT",
+    "SimMIM",
+    "MPP",
+    "MP3",
+    "DistillableViT",
+    "DistillWrapper",
+    "Recorder",
+    "Extractor",
+    "ViT (vit_3d)",
+    "SimpleViT (simple_vit_3d)",
+    "ViT (vivit)",
+    "EsViTTrainer"
+  ]
+}

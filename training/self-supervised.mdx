@@ -1,0 +1,434 @@
+---
+title: "Self-Supervised Pretraining for Vision Transformers"
+description: "Pretrain ViT without labels using MAE, SimMIM, MPP, MP3, DINO, and EsViT. Includes full code examples and guidance on extracting the encoder backbone."
+---
+
+Self-supervised pretraining lets you extract powerful visual representations from large pools of unlabelled images before fine-tuning on a small labelled set. vit-pytorch bundles six complementary strategies — from simple masked reconstruction to teacher-student distillation — all of which wrap a standard `ViT` encoder and return a scalar loss you can backpropagate through directly.
+
+<CardGroup cols={3}>
+  <Card title="MAE" icon="mask">
+    Mask 75% of patches; reconstruct pixel values with a lightweight decoder.
+  </Card>
+  <Card title="SimMIM" icon="grid-2">
+    Replace masked patches with a learned token; predict pixels with a single linear layer.
+  </Card>
+  <Card title="MPP" icon="puzzle-piece">
+    Discretise colour bins and predict the bin label of masked patches via cross-entropy.
+  </Card>
+  <Card title="MP3" icon="bullseye">
+    Predict the *position* of masked patches rather than their pixels — more efficient than MAE.
+  </Card>
+  <Card title="DINO" icon="graduation-cap">
+    Teacher-student self-distillation with local/global crops and an EMA-updated teacher.
+  </Card>
+  <Card title="EsViT" icon="layer-group">
+    DINO extended with a region-level loss for hierarchical (multi-stage) ViT backbones.
+  </Card>
+</CardGroup>
+
+## Why self-supervised pretraining matters
+
+ViT has virtually no built-in inductive bias. Unlike CNNs, it must learn spatial structure entirely from data. When labelled data is scarce, supervised training from scratch almost always underperforms. Pretraining on unlabelled images first gives the model rich, task-agnostic representations that transfer cleanly to downstream classification, detection, or segmentation with only a small fine-tuning budget.
+
+<Tabs>
+  <Tab title="MAE">
+    ## Masked Autoencoder (MAE)
+
+    MAE (He et al. 2021) feeds only the *unmasked* 25% of patches through the encoder, then uses a small decoder to reconstruct the masked pixel values. The encoder never sees the mask token — it must rely entirely on contextual reasoning over visible patches.
+
+    **Key parameters**
+
+    | Parameter | Description |
+    |---|---|
+    | `masking_ratio` | Fraction of patches hidden from the encoder (paper recommends `0.75`) |
+    | `decoder_dim` | Embedding dimension of the lightweight decoder (paper: `512`) |
+    | `decoder_depth` | Number of Transformer blocks in the decoder (1–8 works well) |
+    | `decoder_heads` | Attention heads in the decoder |
+
+    ```python
+    import torch
+    from vit_pytorch import ViT, MAE
+
+    v = ViT(
+        image_size = 256,
+        patch_size = 32,
+        num_classes = 1000,
+        dim = 1024,
+        depth = 6,
+        heads = 8,
+        mlp_dim = 2048
+    )
+
+    mae = MAE(
+        encoder = v,
+        masking_ratio = 0.75,   # the paper recommended 75% masked patches
+        decoder_dim = 512,      # paper showed good results with just 512
+        decoder_depth = 6       # anywhere from 1 to 8
+    )
+
+    optimizer = torch.optim.AdamW(mae.parameters(), lr=1.5e-4)
+
+    def sample_unlabelled_images():
+        return torch.randn(8, 3, 256, 256)
+
+    for _ in range(1000):
+        images = sample_unlabelled_images()
+        loss = mae(images)
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
+    # Save the pretrained encoder
+    torch.save(v.state_dict(), './trained-vit.pt')
+    ```
+
+    <Note>
+      The MAE loss is MSE over the masked patch pixel values only. The encoder `v` is updated through the full computational graph — there is no stop-gradient on the encoder.
+    </Note>
+  </Tab>
+
+  <Tab title="SimMIM">
+    ## SimMIM
+
+    SimMIM (Xie et al. 2021) keeps the full sequence length and replaces masked patches with a shared learnable mask token. A single linear projection then maps each masked encoder output to pixel space and computes an L1 loss. No decoder Transformer is required.
+
+    **Key parameters**
+
+    | Parameter | Description |
+    |---|---|
+    | `masking_ratio` | Fraction of patches replaced with the mask token (paper found `0.5` optimal) |
+
+    ```python
+    import torch
+    from vit_pytorch import ViT
+    from vit_pytorch.simmim import SimMIM
+
+    v = ViT(
+        image_size = 256,
+        patch_size = 32,
+        num_classes = 1000,
+        dim = 1024,
+        depth = 6,
+        heads = 8,
+        mlp_dim = 2048
+    )
+
+    mim = SimMIM(
+        encoder = v,
+        masking_ratio = 0.5  # they found 50% to yield the best results
+    )
+
+    optimizer = torch.optim.AdamW(mim.parameters(), lr=1e-4)
+
+    def sample_unlabelled_images():
+        return torch.randn(8, 3, 256, 256)
+
+    for _ in range(1000):
+        images = sample_unlabelled_images()
+        loss = mim(images)
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
+    torch.save(v.state_dict(), './trained-vit.pt')
+    ```
+
+    <Tip>
+      SimMIM is simpler to tune than MAE because there is no decoder to configure. If you want to match MAE accuracy, increase `depth` or `dim` on the encoder instead of adding decoder capacity.
+    </Tip>
+  </Tab>
+
+  <Tab title="MPP">
+    ## Masked Patch Prediction (MPP)
+
+    MPP (from the original ViT paper) treats each patch as a discretised colour token. Masked patches are predicted as a categorical distribution over colour bins, trained with cross-entropy. Three probability knobs control the masking strategy.
+
+    **Key parameters**
+
+    | Parameter | Description |
+    |---|---|
+    | `mask_prob` | Probability of selecting a patch for masking (`0.15` in original paper) |
+    | `replace_prob` | Of selected patches, probability of replacing with the `[MASK]` token (`0.50`) |
+    | `random_patch_prob` | Of selected patches, probability of replacing with a random patch from the same image (`0.30`) |
+
+    ```python
+    import torch
+    from vit_pytorch import ViT
+    from vit_pytorch.mpp import MPP
+
+    model = ViT(
+        image_size = 256,
+        patch_size = 32,
+        num_classes = 1000,
+        dim = 1024,
+        depth = 6,
+        heads = 8,
+        mlp_dim = 2048,
+        dropout = 0.1,
+        emb_dropout = 0.1
+    )
+
+    mpp_trainer = MPP(
+        transformer = model,
+        patch_size = 32,
+        dim = 1024,
+        mask_prob = 0.15,          # probability of using token in masked prediction task
+        random_patch_prob = 0.30,  # probability of randomly replacing a token being used for mpp
+        replace_prob = 0.50,       # probability of replacing a token being used for mpp with the mask token
+    )
+
+    opt = torch.optim.Adam(mpp_trainer.parameters(), lr=3e-4)
+
+    def sample_unlabelled_images():
+        return torch.FloatTensor(20, 3, 256, 256).uniform_(0., 1.)
+
+    for _ in range(100):
+        images = sample_unlabelled_images()
+        loss = mpp_trainer(images)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+
+    # Save pretrained model
+    torch.save(model.state_dict(), './pretrained-net.pt')
+    ```
+
+    <Note>
+      MPP expects pixel values in `[0, 1]` (not normalised). Pass raw float tensors, or set `mean` and `std` on `MPP` to undo normalisation internally.
+    </Note>
+  </Tab>
+
+  <Tab title="MP3">
+    ## Masked Position Prediction (MP3)
+
+    MP3 (Zhou et al. 2022) predicts *where* a masked patch came from rather than *what it looks like*. The encoder attends over all positions with cross-attention to the visible tokens, and a linear head classifies each position index. Because there is no pixel-space reconstruction, MP3 is significantly faster per step than MAE.
+
+    **Key parameters**
+
+    | Parameter | Description |
+    |---|---|
+    | `masking_ratio` | Fraction of patches hidden (paper: `0.75`) |
+
+    <Info>
+      MP3 ships with its own `ViT` class in `vit_pytorch.mp3` that uses sinusoidal 2D positional embeddings and cross-attention inside the Transformer. Import from `vit_pytorch.mp3`, not from `vit_pytorch`.
+    </Info>
+
+    ```python
+    import torch
+    from vit_pytorch.mp3 import ViT, MP3
+
+    v = ViT(
+        num_classes = 1000,
+        image_size = 256,
+        patch_size = 8,
+        dim = 1024,
+        depth = 6,
+        heads = 8,
+        mlp_dim = 2048,
+        dropout = 0.1,
+    )
+
+    mp3 = MP3(
+        vit = v,
+        masking_ratio = 0.75
+    )
+
+    optimizer = torch.optim.AdamW(mp3.parameters(), lr=1.5e-4)
+
+    def sample_unlabelled_images():
+        return torch.randn(8, 3, 256, 256)
+
+    for _ in range(1000):
+        images = sample_unlabelled_images()
+        loss = mp3(images)
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
+    # Save the pretrained ViT encoder
+    torch.save(v.state_dict(), './trained-vit.pt')
+    ```
+  </Tab>
+
+  <Tab title="DINO">
+    ## DINO
+
+    DINO (Caron et al. 2021) trains a student encoder on small local crops and a teacher encoder (EMA copy) on large global crops. The student minimises a cross-entropy between its softmax distribution and the teacher's centred, sharpened distribution. The teacher is never backpropagated through — only updated via EMA.
+
+    **Key parameters**
+
+    | Parameter | Description |
+    |---|---|
+    | `hidden_layer` | Layer name or index from which to extract the embedding (e.g. `'to_latent'`) |
+    | `projection_hidden_size` | Hidden dim of the MLP projector |
+    | `projection_layers` | Depth of the MLP projector |
+    | `num_classes_K` | Output logit dimension K (paper: `65536`) |
+    | `student_temp` | Student softmax temperature (paper: `0.9`) |
+    | `teacher_temp` | Teacher softmax temperature; anneal from `0.04` → `0.07` over 30 epochs |
+    | `moving_average_decay` | EMA decay for teacher weights (`0.9`–`0.999`) |
+    | `center_moving_average_decay` | EMA decay for teacher centre vector |
+
+    ```python
+    import torch
+    from vit_pytorch import ViT, Dino
+
+    model = ViT(
+        image_size = 256,
+        patch_size = 32,
+        num_classes = 1000,
+        dim = 1024,
+        depth = 6,
+        heads = 8,
+        mlp_dim = 2048
+    )
+
+    learner = Dino(
+        model,
+        image_size = 256,
+        hidden_layer = 'to_latent',        # hidden layer name or index
+        projection_hidden_size = 256,
+        projection_layers = 4,
+        num_classes_K = 65536,
+        student_temp = 0.9,
+        teacher_temp = 0.04,               # anneal to 0.07 over 30 epochs
+        local_upper_crop_scale = 0.4,
+        global_lower_crop_scale = 0.5,
+        moving_average_decay = 0.9,
+        center_moving_average_decay = 0.9,
+    )
+
+    opt = torch.optim.Adam(learner.parameters(), lr=3e-4)
+
+    def sample_unlabelled_images():
+        return torch.randn(20, 3, 256, 256)
+
+    for _ in range(100):
+        images = sample_unlabelled_images()
+        loss = learner(images)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        learner.update_moving_average()  # EMA update of teacher + centres
+
+    # Save the pretrained backbone
+    torch.save(model.state_dict(), './pretrained-net.pt')
+    ```
+
+    <Warning>
+      You **must** call `learner.update_moving_average()` after every optimiser step. Forgetting this means the teacher is never updated and training diverges.
+    </Warning>
+  </Tab>
+
+  <Tab title="EsViT">
+    ## EsViT
+
+    EsViT (Li et al. 2021) extends DINO with a **region-level loss** computed between matched spatial regions of the student and teacher views. This makes it suitable for hierarchical (multi-stage) ViTs such as CvT or Swin, where intermediate feature maps retain spatial structure before the global pooling step.
+
+    Set `hidden_layer` to the name of the layer that outputs non-pooled spatial features (e.g. `'layers'` in CvT).
+
+    ```python
+    import torch
+    from vit_pytorch.cvt import CvT
+    from vit_pytorch.es_vit import EsViTTrainer
+
+    cvt = CvT(
+        num_classes = 1000,
+        s1_emb_dim = 64,
+        s1_emb_kernel = 7,
+        s1_emb_stride = 4,
+        s1_proj_kernel = 3,
+        s1_kv_proj_stride = 2,
+        s1_heads = 1,
+        s1_depth = 1,
+        s1_mlp_mult = 4,
+        s2_emb_dim = 192,
+        s2_emb_kernel = 3,
+        s2_emb_stride = 2,
+        s2_proj_kernel = 3,
+        s2_kv_proj_stride = 2,
+        s2_heads = 3,
+        s2_depth = 2,
+        s2_mlp_mult = 4,
+        s3_emb_dim = 384,
+        s3_emb_kernel = 3,
+        s3_emb_stride = 2,
+        s3_proj_kernel = 3,
+        s3_kv_proj_stride = 2,
+        s3_heads = 4,
+        s3_depth = 10,
+        s3_mlp_mult = 4,
+        dropout = 0.
+    )
+
+    learner = EsViTTrainer(
+        cvt,
+        image_size = 256,
+        hidden_layer = 'layers',           # layer that outputs spatial feature maps
+        projection_hidden_size = 256,
+        projection_layers = 4,
+        num_classes_K = 65336,
+        student_temp = 0.9,
+        teacher_temp = 0.04,               # anneal to 0.07 over 30 epochs
+        local_upper_crop_scale = 0.4,
+        global_lower_crop_scale = 0.5,
+        moving_average_decay = 0.9,
+        center_moving_average_decay = 0.9,
+    )
+
+    opt = torch.optim.AdamW(learner.parameters(), lr=3e-4)
+
+    def sample_unlabelled_images():
+        return torch.randn(8, 3, 256, 256)
+
+    for _ in range(1000):
+        images = sample_unlabelled_images()
+        loss = learner(images)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        learner.update_moving_average()  # update teacher encoder and centres
+
+    # Save pretrained network
+    torch.save(cvt.state_dict(), './pretrained-net.pt')
+    ```
+
+    <Info>
+      EsViT outperforms its supervised counterpart on 17 out of 18 transfer benchmarks at 3× higher throughput, according to the paper.
+    </Info>
+  </Tab>
+</Tabs>
+
+## After pretraining: using the encoder backbone
+
+All six methods wrap a plain `ViT` (or compatible encoder) and train it in-place. Once pretraining is done, you can discard the wrapper and use the encoder directly:
+
+```python
+import torch
+from vit_pytorch import ViT
+
+# Recreate the same architecture used during pretraining
+v = ViT(
+    image_size = 256,
+    patch_size = 32,
+    num_classes = 1000,
+    dim = 1024,
+    depth = 6,
+    heads = 8,
+    mlp_dim = 2048
+)
+
+# Load pretrained weights
+v.load_state_dict(torch.load('./trained-vit.pt', map_location='cpu'))
+
+# Option 1: fine-tune all weights on labelled data
+optimizer = torch.optim.AdamW(v.parameters(), lr=1e-4)
+
+# Option 2: freeze backbone, train only the head
+for param in v.transformer.parameters():
+    param.requires_grad = False
+optimizer = torch.optim.AdamW(v.mlp_head.parameters(), lr=1e-3)
+```
+
+<Tip>
+  When fine-tuning after MAE or SimMIM pretraining, a linear probing step (Option 2) first helps gauge representation quality before committing to full fine-tuning.
+</Tip>

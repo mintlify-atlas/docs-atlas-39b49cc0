@@ -1,0 +1,150 @@
+---
+title: "Accessing Intermediate Token Embeddings from ViT"
+description: "Use the Extractor wrapper to retrieve token embeddings from any transformer layer, enabling feature extraction and transfer learning workflows."
+---
+
+The `Extractor` wrapper captures the output of a named layer inside a ViT model and returns it alongside the model's predictions. It uses a single PyTorch forward hook, giving you access to the full sequence of token embeddings — including the CLS token — without altering the model's computation.
+
+## How Extractor works
+
+By default, `Extractor` hooks into the `transformer` attribute of the wrapped model. After the forward pass completes, the captured tensor is moved to the target device and returned as the second element of the output tuple. The wrapper supports both single-tensor outputs (standard ViT) and tuple outputs (multi-scale encoders like CrossViT).
+
+<Note>
+The `Extractor` stores only the most recent forward pass. If you call `forward` multiple times, earlier embeddings are discarded. Call `.clear()` explicitly if you need to free memory between passes.
+</Note>
+
+## Basic usage
+
+<Steps>
+  <Step title="Instantiate a ViT model">
+    Create a standard `ViT` as you normally would:
+
+    ```python
+    import torch
+    from vit_pytorch.vit import ViT
+
+    v = ViT(
+        image_size = 256,
+        patch_size = 32,
+        num_classes = 1000,
+        dim = 1024,
+        depth = 6,
+        heads = 16,
+        mlp_dim = 2048,
+        dropout = 0.1,
+        emb_dropout = 0.1
+    )
+    ```
+  </Step>
+  <Step title="Wrap it with Extractor">
+    Import `Extractor` and wrap the model. Without additional arguments it hooks into `vit.transformer`:
+
+    ```python
+    from vit_pytorch.extractor import Extractor
+
+    v = Extractor(v)
+    ```
+  </Step>
+  <Step title="Run a forward pass">
+    The forward pass returns class logits and the extracted embeddings:
+
+    ```python
+    img = torch.randn(1, 3, 256, 256)
+    logits, embeddings = v(img)
+
+    # there is one extra token due to the CLS token
+    embeddings  # (1, 65, 1024) — (batch x patches x model dim)
+    ```
+  </Step>
+  <Step title="Eject the wrapper when done">
+    Remove the hook and recover the original model:
+
+    ```python
+    v = v.eject()  # wrapper is discarded and original ViT instance is returned
+    ```
+  </Step>
+</Steps>
+
+## Embedding tensor shape
+
+| Dimension | Size | Meaning |
+|-----------|------|---------|
+| 0 | `batch` | Number of images in the batch |
+| 1 | `patches + 1` | Spatial patches plus the CLS token at index 0 |
+| 2 | `dim` | Model embedding dimension |
+
+For a 256×256 image with `patch_size=32` and `dim=1024`, the shape is `(batch, 65, 1024)`. The CLS token embedding at `embeddings[:, 0, :]` is commonly used as a global image representation for downstream tasks.
+
+## Using layer_name with CrossViT
+
+`CrossViT` uses a `multi_scale_encoder` that processes patches at two resolutions simultaneously, returning a tuple of embeddings. Pass `layer_name='multi_scale_encoder'` to hook into this layer and receive both scales at once:
+
+```python
+import torch
+from vit_pytorch.cross_vit import CrossViT
+
+v = CrossViT(
+    image_size = 256,
+    num_classes = 1000,
+    depth = 4,
+    sm_dim = 192,
+    sm_patch_size = 16,
+    sm_enc_depth = 2,
+    sm_enc_heads = 8,
+    sm_enc_mlp_dim = 2048,
+    lg_dim = 384,
+    lg_patch_size = 64,
+    lg_enc_depth = 3,
+    lg_enc_heads = 8,
+    lg_enc_mlp_dim = 2048,
+    cross_attn_depth = 2,
+    cross_attn_heads = 8,
+    dropout = 0.1,
+    emb_dropout = 0.1
+)
+
+from vit_pytorch.extractor import Extractor
+
+v = Extractor(v, layer_name = 'multi_scale_encoder')
+
+img = torch.randn(1, 3, 256, 256)
+logits, embeddings = v(img)
+
+# there is one extra token due to the CLS token
+embeddings  # ((1, 257, 192), (1, 17, 384)) — large and small scales respectively
+```
+
+The two tensors correspond to the large-scale (`lg_dim=384`, `lg_patch_size=64`) and small-scale (`sm_dim=192`, `sm_patch_size=16`) branches of the encoder.
+
+<Tip>
+When `embeddings` is a tuple, index into it directly: `large_emb, small_emb = embeddings`. Each tensor has shape `(batch, patches + 1, dim)` for its respective branch.
+</Tip>
+
+## Constructor parameters
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `vit` | — | The ViT model to wrap |
+| `device` | `None` | Device to move embeddings to; defaults to the input image's device |
+| `layer` | `None` | An explicit `nn.Module` to hook; overrides `layer_name` when provided |
+| `layer_name` | `'transformer'` | Name of the attribute on `vit` to hook into |
+| `layer_save_input` | `False` | If `True`, saves the layer's input instead of its output |
+| `return_embeddings_only` | `False` | If `True`, the forward pass returns only the embeddings, not predictions |
+| `detach` | `True` | If `True`, clones and detaches the captured tensor from the computation graph |
+
+## Use cases
+
+<CardGroup cols={2}>
+  <Card title="Transfer learning" icon="arrow-right-arrow-left">
+    Extract the CLS token embedding from a pretrained ViT and use it as input features for a lightweight downstream classifier.
+  </Card>
+  <Card title="Feature banks" icon="database">
+    Build a retrieval index by embedding a dataset of images and querying with nearest-neighbor search.
+  </Card>
+  <Card title="Probing experiments" icon="microscope">
+    Attach linear probes to intermediate layers to measure what information is encoded at different depths.
+  </Card>
+  <Card title="Distillation" icon="droplet">
+    Use intermediate embeddings as soft targets when training a smaller student model to match a larger teacher.
+  </Card>
+</CardGroup>

@@ -1,97 +1,87 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "ViT PyTorch: Vision Transformers for Image Classification"
+description: "A PyTorch library with 30+ Vision Transformer variants for image and video classification, self-supervised pretraining, and efficient attention mechanisms."
 ---
 
-## Setting up
+ViT PyTorch is a comprehensive PyTorch library implementing the original Vision Transformer (ViT) and more than 30 architectural variants — from lightweight mobile models to self-supervised pretraining frameworks. Whether you're training on ImageNet, fine-tuning on a small dataset, or exploring cutting-edge ViT architectures, this library provides clean, paper-faithful implementations you can drop into any project.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Install the package and run your first Vision Transformer in under five minutes.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Core Concepts" icon="lightbulb" href="/concepts/vision-transformers">
+    Understand how Vision Transformers work, from patch embeddings to attention.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Model Reference" icon="book" href="/models/vit">
+    Explore all 30+ ViT variants with full parameter documentation and usage examples.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Self-Supervised Training" icon="brain" href="/training/self-supervised">
+    Pretrain ViT models with MAE, DINO, SimMIM, and other state-of-the-art methods.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Get started in minutes
 
-Everything you need to create world-class documentation.
+<Steps>
+  <Step title="Install vit-pytorch">
+    Install the package from PyPI using pip:
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+    ```bash
+    pip install vit-pytorch
+    ```
+  </Step>
+  <Step title="Import and instantiate a model">
+    Import `ViT` and configure it for your classification task:
 
-## Need inspiration?
+    ```python
+    import torch
+    from vit_pytorch import ViT
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+    v = ViT(
+        image_size = 256,
+        patch_size = 32,
+        num_classes = 1000,
+        dim = 1024,
+        depth = 6,
+        heads = 16,
+        mlp_dim = 2048,
+        dropout = 0.1,
+        emb_dropout = 0.1
+    )
+    ```
+  </Step>
+  <Step title="Run inference">
+    Pass a batch of images through the model to get class predictions:
+
+    ```python
+    img = torch.randn(1, 3, 256, 256)
+    preds = v(img)  # (1, 1000)
+    ```
+  </Step>
+  <Step title="Explore more architectures">
+    ViT PyTorch includes SimpleViT, NaViT, MaxViT, MobileViT, and 25+ more. Browse the [Model Reference](/models/vit) to find the right architecture for your use case.
+  </Step>
+</Steps>
+
+## What's included
+
+<CardGroup cols={2}>
+  <Card title="Base Models" icon="cube" href="/models/vit">
+    ViT, SimpleViT, and NaViT — including nested tensor support for variable-resolution inputs.
+  </Card>
+  <Card title="Efficient Variants" icon="bolt" href="/models/levit">
+    LeViT, MobileViT, CCT, MaxViT — optimized architectures for speed and parameter efficiency.
+  </Card>
+  <Card title="Hierarchical & Multi-Scale" icon="layer-group" href="/models/crossvit">
+    CrossViT, CrossFormer, NesT, Twins SVT, RegionViT — models that process images at multiple scales.
+  </Card>
+  <Card title="Video & 3D" icon="video" href="/models/vit-3d">
+    ViT-3D, SimpleViT-3D, ViViT — extend attention to video and volumetric data.
+  </Card>
+  <Card title="Self-Supervised Pretraining" icon="graduation-cap" href="/models/mae">
+    MAE, DINO, SimMIM, MPP — train on unlabeled images to learn powerful visual representations.
+  </Card>
+  <Card title="Utilities" icon="wrench" href="/utilities/accessing-attention">
+    Recorder and Extractor wrappers to access attention maps and intermediate embeddings.
+  </Card>
+</CardGroup>

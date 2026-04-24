@@ -1,0 +1,210 @@
+---
+title: "Knowledge Distillation from CNN to ViT"
+description: "Distil a pretrained CNN teacher into a compact ViT student using DistillableViT and DistillWrapper, with soft and hard distillation loss modes."
+---
+
+Knowledge distillation transfers the rich feature representations of a large, pretrained teacher network into a smaller student. For Vision Transformers this is particularly valuable: a CNN teacher trained on ImageNet provides dense, structured supervision that helps the ViT student converge faster and generalise better than training from random initialisation alone — especially when labelled data is limited.
+
+vit-pytorch implements the DeiT distillation strategy (Touvron et al. 2020) via two classes: `DistillableViT`, which extends `ViT` with a dedicated distillation token, and `DistillWrapper`, which orchestrates the teacher forward pass, loss blending, and the distillation projection head.
+
+## How the distillation token works
+
+Standard ViT uses a single `[CLS]` token whose final representation is mapped to class logits. `DistillableViT` appends a second learnable **distillation token** to the sequence. After the Transformer, the distillation token is projected through its own linear head (`distill_mlp`) and trained to match the teacher's output — either via KL-divergence (soft) or cross-entropy against the teacher's argmax (hard). The student classification head is trained with the ground-truth labels as usual.
+
+```
+Sequence fed into Transformer:
+  [CLS] patch_1 patch_2 ... patch_N [DISTILL]
+                                         ↑
+                           Trained to mimic teacher logits
+```
+
+The `DistillWrapper.forward` method in `distill.py` implements:
+
+```python
+loss = F.cross_entropy(student_logits, labels)          # classification loss
+
+# Soft distillation (hard=False):
+distill_loss = F.kl_div(
+    F.log_softmax(distill_logits / T, dim=-1),
+    F.softmax(teacher_logits / T, dim=-1).detach(),
+    reduction='batchmean'
+) * T ** 2
+
+# Hard distillation (hard=True):
+# distill_loss = F.cross_entropy(distill_logits, teacher_logits.argmax(dim=-1))
+
+return loss * (1 - alpha) + distill_loss * alpha
+```
+
+## Parameters
+
+<CardGroup cols={2}>
+  <Card title="DistillableViT" icon="cube">
+    Identical constructor to `ViT` — accepts `image_size`, `patch_size`, `num_classes`, `dim`, `depth`, `heads`, `mlp_dim`, `dropout`, `emb_dropout`. The distillation token is managed by `DistillWrapper`.
+  </Card>
+  <Card title="DistillWrapper" icon="arrows-left-right">
+    Wraps teacher and student. Exposes `temperature`, `alpha`, and `hard` as both constructor defaults and per-forward overrides.
+  </Card>
+</CardGroup>
+
+| `DistillWrapper` parameter | Type | Default | Description |
+|---|---|---|---|
+| `teacher` | `nn.Module` | — | Any pretrained model that maps images → logits |
+| `student` | `DistillableViT` | — | The ViT student being trained |
+| `temperature` | `float` | `1.0` | Softens teacher/student distributions for soft distillation. Higher = softer |
+| `alpha` | `float` | `0.5` | Weight given to distillation loss vs. classification loss |
+| `hard` | `bool` | `False` | `False`: soft (KL-div); `True`: hard (CE against teacher argmax) |
+| `mlp_layernorm` | `bool` | `False` | Apply LayerNorm before the distillation MLP head |
+
+## Full distillation example
+
+The example below distils a pretrained ResNet-50 teacher into a `DistillableViT` student.
+
+<Steps>
+  <Step title="Install dependencies">
+    ```bash
+    pip install vit-pytorch torchvision
+    ```
+  </Step>
+
+  <Step title="Load teacher and build student">
+    ```python
+    import torch
+    from torchvision.models import resnet50, ResNet50_Weights
+    from vit_pytorch.distill import DistillableViT, DistillWrapper
+
+    # Pretrained CNN teacher
+    teacher = resnet50(weights=ResNet50_Weights.IMAGENET1K_V1)
+    teacher.eval()
+
+    # ViT student with distillation support
+    v = DistillableViT(
+        image_size = 256,
+        patch_size = 32,
+        num_classes = 1000,
+        dim = 1024,
+        depth = 6,
+        heads = 8,
+        mlp_dim = 2048,
+        dropout = 0.1,
+        emb_dropout = 0.1
+    )
+
+    distiller = DistillWrapper(
+        student = v,
+        teacher = teacher,
+        temperature = 3,    # temperature of distillation
+        alpha = 0.5,        # trade between main loss and distillation loss
+        hard = False        # soft distillation via KL-divergence
+    )
+    ```
+  </Step>
+
+  <Step title="Training loop">
+    ```python
+    optimizer = torch.optim.AdamW(distiller.parameters(), lr=3e-4, weight_decay=0.05)
+
+    for epoch in range(100):
+        distiller.train()
+        for imgs, labels in train_loader:  # your DataLoader
+            loss = distiller(imgs, labels)
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+
+        print(f'Epoch {epoch} | Loss: {loss.item():.4f}')
+    ```
+
+    <Note>
+      `DistillWrapper.forward` calls `teacher(img)` inside a `torch.no_grad()` block, so the teacher parameters are never updated and require no separate `.eval()` call per batch.
+    </Note>
+  </Step>
+
+  <Step title="Quick test (no DataLoader)">
+    ```python
+    img = torch.randn(2, 3, 256, 256)
+    labels = torch.randint(0, 1000, (2,))
+
+    loss = distiller(img, labels)
+    loss.backward()
+
+    # After lots of training above ...
+    pred = v(img)  # (2, 1000)
+    ```
+  </Step>
+
+  <Step title="Convert back to plain ViT">
+    ```python
+    # After distillation training is complete, convert to a standard ViT
+    plain_vit = v.to_vit()
+    type(plain_vit)  # <class 'vit_pytorch.vit.ViT'>
+
+    # Weights are identical — inference is unchanged
+    plain_vit.eval()
+    pred = plain_vit(img)  # (2, 1000)
+
+    # Save
+    torch.save(plain_vit.state_dict(), './student-vit.pt')
+    ```
+  </Step>
+</Steps>
+
+## Soft vs. hard distillation
+
+<Tabs>
+  <Tab title="Soft distillation (default)">
+    The student's distillation token is trained to match the full softened teacher distribution via KL-divergence. Temperature `T > 1` smooths the probabilities, revealing inter-class relationships (e.g. the teacher assigning 40% to "tabby cat" and 30% to "tiger cat"). This is the recommended mode.
+
+    ```python
+    distiller = DistillWrapper(
+        student = v,
+        teacher = teacher,
+        temperature = 3,   # >1 softens the distributions
+        alpha = 0.5,
+        hard = False       # KL-divergence loss
+    )
+    ```
+  </Tab>
+
+  <Tab title="Hard distillation">
+    The student is trained to predict the teacher's argmax label rather than its full distribution. This is equivalent to treating the teacher's top-1 prediction as an additional ground-truth label. Use this when the teacher is highly accurate and you want simpler, more stable training.
+
+    ```python
+    distiller = DistillWrapper(
+        student = v,
+        teacher = teacher,
+        temperature = 1,   # temperature has no effect when hard=True
+        alpha = 0.5,
+        hard = True        # cross-entropy against teacher argmax
+    )
+    ```
+  </Tab>
+</Tabs>
+
+## Distillation vs. self-supervised pretraining
+
+Both approaches produce a pretrained ViT backbone that can be fine-tuned on a labelled target task. The right choice depends on what resources you have available.
+
+| | Distillation | Self-supervised pretraining |
+|---|---|---|
+| **Requires labels?** | Yes (during distillation) | No |
+| **Requires a teacher?** | Yes (pretrained CNN or ViT) | No |
+| **Unlabelled data useful?** | No | Yes — core advantage |
+| **Training speed** | Fast (teacher is frozen) | Slower (MAE/DINO need longer schedules) |
+| **Best when** | You have a strong CNN teacher and a labelled dataset | You have large unlabelled data but few labels |
+
+<Tip>
+  These two strategies compose well. You can first pretrain the student with MAE or DINO on unlabelled images, then fine-tune it further using distillation from a CNN teacher on a smaller labelled set. This often yields the best results on limited-label benchmarks.
+</Tip>
+
+## Supported student architectures
+
+`DistillWrapper` accepts any of the three distillable student classes:
+
+```python
+from vit_pytorch.distill import DistillableViT        # standard ViT
+from vit_pytorch.distill import DistillableT2TViT     # Token-to-Token ViT
+from vit_pytorch.distill import DistillableEfficientViT  # plug-in transformer ViT
+```
+
+Each has a matching `.to_vit()` method that returns the base (non-distillable) variant with weights intact, ready for deployment.

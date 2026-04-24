@@ -1,0 +1,230 @@
+---
+title: "ViViT: Video Vision Transformer with Factorized Attention"
+description: "Implement the ViViT paper's factorized attention strategies for scalable video classification — factorized encoder or factorized self-attention."
+---
+
+ViViT ([Arnab et al., 2021](https://arxiv.org/abs/2103.15691)) is a family of pure-Transformer video models that factorize attention across the spatial and temporal dimensions to keep computation tractable for long video clips. Rather than applying full attention across all spatiotemporal tokens at once, the model separates spatial reasoning from temporal reasoning, drastically reducing the quadratic cost. This implementation provides the two most practically useful variants from the paper: **factorized encoder** and **factorized self-attention**.
+
+<CardGroup cols={2}>
+  <Card title="Factorized encoder" icon="layer-group">
+    A spatial Transformer processes all frame patches independently, then a separate temporal Transformer attends across the resulting per-frame representations.
+  </Card>
+  <Card title="Factorized self-attention" icon="arrows-left-right">
+    A single interleaved Transformer alternates between spatial self-attention (within each frame) and temporal self-attention (across frames at each spatial position) inside every layer.
+  </Card>
+</CardGroup>
+
+---
+
+## Installation
+
+ViViT is included in the `vit-pytorch` package. Install it with pip:
+
+```bash
+pip install vit-pytorch
+```
+
+---
+
+## Usage
+
+Both variants are accessed through the same `ViT` class. Select the architecture with the `variant` argument.
+
+<Tabs>
+  <Tab title="Factorized encoder">
+    The factorized encoder first runs a spatial Transformer of depth `spatial_depth` on each frame independently, extracts the CLS token from each frame (or mean-pools), then feeds the resulting temporal sequence through a temporal Transformer of depth `temporal_depth`. The two transformers can have different depths.
+
+    ```python
+    import torch
+    from vit_pytorch.vivit import ViT
+
+    v = ViT(
+        image_size = 128,           # image size
+        frames = 16,                # number of frames
+        image_patch_size = 16,      # image patch size
+        frame_patch_size = 2,       # frame patch size
+        num_classes = 1000,
+        dim = 1024,
+        spatial_depth = 6,          # depth of the spatial transformer
+        temporal_depth = 6,         # depth of the temporal transformer
+        heads = 8,
+        mlp_dim = 2048,
+        variant = 'factorized_encoder',
+    )
+
+    video = torch.randn(4, 3, 16, 128, 128)  # (batch, channels, frames, height, width)
+
+    preds = v(video)  # (4, 1000)
+    ```
+
+    <Tip>
+      With `pool='cls'` (default), a spatial CLS token is prepended to each frame's patch sequence and a temporal CLS token is prepended to the temporal sequence. With `pool='mean'`, both stages use global average pooling and no CLS tokens are allocated.
+    </Tip>
+  </Tab>
+  <Tab title="Factorized self-attention">
+    The factorized self-attention variant uses a single `FactorizedTransformer` whose layers each contain two attention modules: one that attends spatially (across patches within a frame) and one that attends temporally (across frames at a fixed patch position). The feed-forward network follows after both attention steps. `spatial_depth` and `temporal_depth` must be equal for this variant.
+
+    ```python
+    import torch
+    from vit_pytorch.vivit import ViT
+
+    v = ViT(
+        image_size = 128,
+        frames = 16,
+        image_patch_size = 16,
+        frame_patch_size = 2,
+        num_classes = 1000,
+        dim = 1024,
+        spatial_depth = 6,
+        temporal_depth = 6,          # must equal spatial_depth
+        heads = 8,
+        mlp_dim = 2048,
+        variant = 'factorized_self_attention',
+    )
+
+    video = torch.randn(4, 3, 16, 128, 128)
+
+    preds = v(video)  # (4, 1000)
+    ```
+
+    <Note>
+      For `factorized_self_attention`, `spatial_depth` and `temporal_depth` must be identical because a single set of interleaved layers is shared. Passing mismatched values raises an `AssertionError`.
+    </Note>
+  </Tab>
+</Tabs>
+
+---
+
+## Masked temporal inputs
+
+ViViT supports an optional boolean `mask` tensor that marks which frames are valid. The mask shape is `(batch, frames)`. Masked-out frame tokens are excluded from temporal attention, which is useful for variable-length clips padded to a fixed length.
+
+```python
+video = torch.randn(3, 3, 8, 256, 256)
+mask  = torch.ones(3, 8).bool()   # True = valid frame
+
+preds = v(video, mask=mask)
+```
+
+---
+
+## Parameters
+
+<ParamField path="image_size" type="int | tuple[int, int]" required>
+  Height and width of each frame in pixels. Pass a single integer for square frames or a `(height, width)` tuple for rectangular inputs.
+</ParamField>
+
+<ParamField path="frames" type="int" required>
+  Number of frames in the input video clip. Must be divisible by `frame_patch_size`.
+</ParamField>
+
+<ParamField path="image_patch_size" type="int | tuple[int, int]" required>
+  Spatial patch size applied to each frame. Must evenly divide both spatial dimensions of `image_size`.
+</ParamField>
+
+<ParamField path="frame_patch_size" type="int" required>
+  Number of consecutive frames that form one temporal patch. Must evenly divide `frames`.
+</ParamField>
+
+<ParamField path="num_classes" type="int" required>
+  Number of output classes for the classification head.
+</ParamField>
+
+<ParamField path="dim" type="int" required>
+  Dimensionality of patch embeddings and all Transformer layers.
+</ParamField>
+
+<ParamField path="spatial_depth" type="int" required>
+  Depth (number of blocks) of the spatial Transformer. For `factorized_self_attention` this must equal `temporal_depth`.
+</ParamField>
+
+<ParamField path="temporal_depth" type="int" required>
+  Depth of the temporal Transformer (`factorized_encoder`) or interleaved Transformer (`factorized_self_attention`). Must equal `spatial_depth` when using `factorized_self_attention`.
+</ParamField>
+
+<ParamField path="heads" type="int" required>
+  Number of attention heads used in both spatial and temporal Transformers.
+</ParamField>
+
+<ParamField path="mlp_dim" type="int" required>
+  Hidden dimension of the feed-forward network inside each Transformer block.
+</ParamField>
+
+<ParamField path="variant" type="str" default="'factorized_encoder'">
+  Architecture variant. One of:
+
+  - `'factorized_encoder'` — separate sequential spatial and temporal Transformers.
+  - `'factorized_self_attention'` — interleaved spatial and temporal attention within each layer.
+</ParamField>
+
+<ParamField path="pool" type="str" default="'cls'">
+  Pooling strategy. `'cls'` uses a learnable CLS token at each stage; `'mean'` uses global average pooling. Must be `'cls'` or `'mean'`.
+</ParamField>
+
+<ParamField path="channels" type="int" default="3">
+  Number of input channels (3 for RGB, 1 for grayscale or single-channel medical volumes).
+</ParamField>
+
+<ParamField path="dim_head" type="int" default="64">
+  Dimensionality of each attention head. Inner attention dimension is `heads × dim_head`.
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout probability applied inside attention and feed-forward layers.
+</ParamField>
+
+<ParamField path="emb_dropout" type="float" default="0.0">
+  Dropout probability applied to patch embeddings after positional encoding.
+</ParamField>
+
+<ParamField path="use_flash_attn" type="bool" default="True">
+  When `True`, the attention layers use `torch.nn.functional.scaled_dot_product_attention` with flash attention kernels where available. Requires PyTorch 2.0 or later.
+</ParamField>
+
+---
+
+## Architecture details
+
+### Factorized encoder
+
+```
+Video (B, C, F, H, W)
+  └─ Patch embedding  →  (B, F, N, D)      # N spatial patches per frame
+  └─ Add positional embedding
+  └─ Add spatial CLS token per frame
+  └─ Spatial Transformer (spatial_depth layers)
+  └─ Extract spatial CLS tokens  →  (B, F, D)
+  └─ Add temporal CLS token
+  └─ Temporal Transformer (temporal_depth layers)
+  └─ Extract temporal CLS token  →  (B, D)
+  └─ Linear head  →  (B, num_classes)
+```
+
+### Factorized self-attention
+
+```
+Video (B, C, F, H, W)
+  └─ Patch embedding  →  (B, F, N, D)      # N spatial patches per frame
+  └─ Add positional embedding
+  └─ Add spatial CLS token per frame
+  └─ For each layer:
+       ├─ Spatial attention  (B×F, N, D)
+       ├─ Temporal attention (B×N, F, D)
+       └─ Feed-forward
+  └─ Extract token [0, 0]  →  (B, D)
+  └─ Linear head  →  (B, num_classes)
+```
+
+---
+
+## Citation
+
+```bibtex
+@article{Arnab2021ViViTAV,
+  title   = {ViViT: A Video Vision Transformer},
+  author  = {Anurag Arnab and Mostafa Dehghani and Georg Heigold and Chen Sun and Mario Lucic and Cordelia Schmid},
+  journal = {ArXiv},
+  year    = {2021},
+  volume  = {abs/2103.15691}
+}
+```

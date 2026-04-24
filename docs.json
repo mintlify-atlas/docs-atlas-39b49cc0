@@ -1,122 +1,107 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "mint",
-  "name": "Mint Starter Kit",
+  "name": "ViT PyTorch",
+  "theme": "luma",
   "colors": {
-    "primary": "#16A34A",
-    "light": "#07C983",
-    "dark": "#15803D"
+    "primary": "#040404"
   },
-  "favicon": "/favicon.svg",
+  "favicon": "https://media.brand.dev/ddbd5f23-be41-47f3-8021-e848b3fc283f.png",
+  "navbar": {
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/lucidrains/vit-pytorch"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/lucidrains/vit-pytorch"
+    }
+  },
   "navigation": {
     "tabs": [
       {
-        "tab": "Guides",
+        "tab": "Guide",
         "groups": [
           {
-            "group": "Getting started",
+            "group": "Get Started",
             "pages": [
-              "index",
-              "quickstart",
-              "development"
+              "introduction",
+              "quickstart"
             ]
           },
           {
-            "group": "Customization",
+            "group": "Core Concepts",
             "pages": [
-              "essentials/settings",
-              "essentials/navigation"
+              "concepts/vision-transformers",
+              "concepts/patch-embeddings",
+              "concepts/attention-mechanisms"
             ]
           },
           {
-            "group": "Writing content",
+            "group": "Training",
             "pages": [
-              "essentials/markdown",
-              "essentials/code",
-              "essentials/images",
-              "essentials/reusable-snippets"
+              "training/supervised",
+              "training/self-supervised",
+              "training/distillation"
             ]
           },
           {
-            "group": "AI tools",
+            "group": "Utilities",
             "pages": [
-              "ai-tools/cursor",
-              "ai-tools/claude-code",
-              "ai-tools/windsurf"
+              "utilities/accessing-attention",
+              "utilities/accessing-embeddings",
+              "utilities/efficient-attention"
             ]
           }
         ]
       },
       {
-        "tab": "API reference",
+        "tab": "Model Reference",
         "groups": [
           {
-            "group": "API documentation",
+            "group": "Base Models",
             "pages": [
-              "api-reference/introduction"
+              "models/vit",
+              "models/simple-vit",
+              "models/navit"
             ]
           },
           {
-            "group": "Endpoint examples",
+            "group": "Efficient Variants",
             "pages": [
-              "api-reference/endpoint/get",
-              "api-reference/endpoint/create",
-              "api-reference/endpoint/delete",
-              "api-reference/endpoint/webhook"
+              "models/levit",
+              "models/mobile-vit",
+              "models/cct",
+              "models/maxvit"
+            ]
+          },
+          {
+            "group": "Hierarchical & Multi-Scale",
+            "pages": [
+              "models/crossvit",
+              "models/crossformer",
+              "models/nest",
+              "models/twins-svt",
+              "models/regionvit"
+            ]
+          },
+          {
+            "group": "Video & 3D",
+            "pages": [
+              "models/vit-3d",
+              "models/vivit"
+            ]
+          },
+          {
+            "group": "Self-Supervised Pretraining",
+            "pages": [
+              "models/mae",
+              "models/dino",
+              "models/simmim"
             ]
           }
         ]
       }
-    ],
-    "global": {
-      "anchors": [
-        {
-          "anchor": "Documentation",
-          "href": "https://mintlify.com/docs",
-          "icon": "book-open-cover"
-        },
-        {
-          "anchor": "Blog",
-          "href": "https://mintlify.com/blog",
-          "icon": "newspaper"
-        }
-      ]
-    }
-  },
-  "logo": {
-    "light": "/logo/light.svg",
-    "dark": "/logo/dark.svg"
-  },
-  "navbar": {
-    "links": [
-      {
-        "label": "Support",
-        "href": "mailto:hi@mintlify.com"
-      }
-    ],
-    "primary": {
-      "type": "button",
-      "label": "Dashboard",
-      "href": "https://dashboard.mintlify.com"
-    }
-  },
-  "contextual": {
-    "options": [
-     "copy",
-     "view",
-     "chatgpt",
-     "claude",
-     "perplexity",
-     "mcp",
-     "cursor",
-     "vscode"
-   ]
-  },
-  "footer": {
-    "socials": {
-      "x": "https://x.com/mintlify",
-      "github": "https://github.com/mintlify",
-      "linkedin": "https://linkedin.com/company/mintlify"
-    }
+    ]
   }
 }

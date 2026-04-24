@@ -1,0 +1,99 @@
+---
+title: "NesT: Aggregating Nested Transformers"
+description: "Hierarchical ViT that confines attention to local blocks at each level and aggregates them via convolution and max-pooling across hierarchy stages."
+---
+
+NesT (Nested Transformer) organises image patches into a hierarchy of local blocks. Attention is computed only within each block at the current level, keeping sequence length constant across all hierarchies. After processing one level, a convolutional aggregation layer (conv + max-pool) merges block boundaries and halves the spatial resolution, effectively moving up the hierarchy. The approach was introduced in [Aggregating Nested Transformers](https://arxiv.org/abs/2105.12723).
+
+<CardGroup cols={2}>
+  <Card title="Paper" icon="file-lines" href="https://arxiv.org/abs/2105.12723">
+    Aggregating Nested Transformers
+  </Card>
+  <Card title="Source" icon="code" href="https://github.com/lucidrains/vit-pytorch/blob/main/vit_pytorch/nest.py">
+    vit_pytorch/nest.py
+  </Card>
+</CardGroup>
+
+## How it works
+
+<Tabs>
+  <Tab title="Architecture">
+    After patch embedding, the feature map is divided into `2^(num_hierarchies-1) × 2^(num_hierarchies-1)` non-overlapping blocks. Each hierarchy level processes attention within its own blocks:
+
+    1. **Lowest level** — many small blocks, each processed independently by a Transformer with a low channel multiplier.
+    2. **Intermediate levels** — blocks are aggregated and the number of blocks halves while channels double.
+    3. **Top level** — a single block covering the whole feature map, processed by a Transformer with the largest channel dimension.
+
+    At the end of all levels, global average pooling over the remaining spatial dimensions feeds a linear classification head.
+
+    The `Aggregate` module between levels consists of a 3×3 convolution followed by layer normalisation and 3×3 max-pooling with stride 2, allowing information to cross block boundaries only during aggregation.
+  </Tab>
+  <Tab title="Positional encodings">
+    Each Transformer stage learns a **1-D positional embedding** whose length matches the fixed sequence length inside each block (`(fmap_size // blocks)^2`). This embedding is broadcast over height and width and added to the feature map before the first attention layer in that stage. Because the sequence length never changes across hierarchies, a single embedding parameter suffices per level.
+  </Tab>
+</Tabs>
+
+## Usage
+
+The example below replicates the **NesT-T** configuration from the paper.
+
+```python
+import torch
+from vit_pytorch.nest import NesT
+
+nest = NesT(
+    image_size = 224,
+    patch_size = 4,
+    dim = 96,
+    heads = 3,
+    num_hierarchies = 3,        # number of hierarchies
+    block_repeats = (2, 2, 8),  # the number of transformer blocks at each hierarchy, starting from the bottom
+    num_classes = 1000
+)
+
+img = torch.randn(1, 3, 224, 224)
+
+pred = nest(img) # (1, 1000)
+```
+
+<Note>
+  `image_size` must be divisible by `patch_size`. The number of blocks at the lowest level is `2^(num_hierarchies-1)`, so `image_size // patch_size` must also be divisible by `2^(num_hierarchies-1)`. For `image_size=224`, `patch_size=4`, `num_hierarchies=3` the feature map is 56×56 and `blocks=4`, so 56 is divisible by 4 as required.
+</Note>
+
+## Parameters
+
+<ParamField path="image_size" type="int" required>
+  Height and width of the input image in pixels. Must be divisible by `patch_size`.
+</ParamField>
+
+<ParamField path="patch_size" type="int" required>
+  Side length of each non-overlapping patch used to tokenise the image. Smaller values produce higher-resolution feature maps and longer sequences.
+</ParamField>
+
+<ParamField path="num_classes" type="int" required>
+  Number of output classes for the linear classification head.
+</ParamField>
+
+<ParamField path="dim" type="int" required>
+  Base token dimension at the lowest hierarchy level. The dimension doubles at each higher level: level `i` uses `dim * 2^i`.
+</ParamField>
+
+<ParamField path="heads" type="int" required>
+  Base number of attention heads at the lowest hierarchy level. The number of heads also doubles at each higher level following the same multiplier as `dim`.
+</ParamField>
+
+<ParamField path="num_hierarchies" type="int" required>
+  Total number of hierarchy levels. Determines how many times the feature map is aggregated. The bottom level has `2^(num_hierarchies-1)` blocks along each spatial dimension.
+</ParamField>
+
+<ParamField path="block_repeats" type="int | tuple[int, ...]" required>
+  Number of Transformer blocks to apply at each hierarchy level, listed from the bottom (most blocks) to the top (fewest blocks). Can be a single integer (same at all levels) or a tuple of length `num_hierarchies`. In the paper NesT-T uses `(2, 2, 8)`.
+</ParamField>
+
+<ParamField path="mlp_mult" type="int" default="4">
+  Feedforward expansion factor. The hidden dimension of the MLP inside each Transformer block is `dim * mlp_mult` at the given level.
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout rate applied in both the attention and feedforward layers at every hierarchy level.
+</ParamField>

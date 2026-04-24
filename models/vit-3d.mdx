@@ -1,0 +1,265 @@
+---
+title: "3D Vision Transformer for Video and Volumetric Data"
+description: "Extend patch-based ViT to three dimensions for video classification, medical imaging, and other volumetric inputs using frame-level patch tokenization."
+---
+
+The 3D ViT family lifts the standard Vision Transformer into a third spatial dimension by introducing a `frames` axis alongside height and width. Instead of breaking an image into 2D patches, the model divides a video clip (or any volumetric tensor) into spatiotemporal tubes defined by `image_patch_size` and `frame_patch_size`. All three variants share the same `(batch, channels, frames, height, width)` input convention and the same positional-embedding + transformer classifier structure, differing only in how patches are tokenized and how positional information is encoded.
+
+<CardGroup cols={3}>
+  <Card title="ViT-3D" icon="film" href="#vit-3d">
+    Full 3D ViT with a learnable CLS token and sinusoidal or learned positional embeddings.
+  </Card>
+  <Card title="SimpleViT-3D" icon="bolt" href="#simplevit-3d">
+    Streamlined 3D variant using fixed sinusoidal 3D positional embeddings and mean pooling.
+  </Card>
+  <Card title="CCT-3D" icon="layer-group" href="#cct-3d">
+    Compact Convolutional Transformer extended to video with 3D convolutional tokenization.
+  </Card>
+</CardGroup>
+
+---
+
+## ViT-3D
+
+The standard 3D ViT follows the original ViT recipe: patches are projected to a `dim`-dimensional embedding, a learnable CLS token is prepended, learned positional embeddings are added, and the sequence is processed by a standard Transformer encoder. The CLS token (or mean-pooled representation) is passed to a linear head.
+
+```python
+import torch
+from vit_pytorch.vit_3d import ViT
+
+v = ViT(
+    image_size = 128,          # image size
+    frames = 16,               # number of frames
+    image_patch_size = 16,     # image patch size
+    frame_patch_size = 2,      # frame patch size
+    num_classes = 1000,
+    dim = 1024,
+    depth = 6,
+    heads = 8,
+    mlp_dim = 2048,
+    dropout = 0.1,
+    emb_dropout = 0.1
+)
+
+video = torch.randn(4, 3, 16, 128, 128)  # (batch, channels, frames, height, width)
+
+preds = v(video)  # (4, 1000)
+```
+
+<Note>
+  Both `image_size` and `image_patch_size` may be passed as `(height, width)` tuples for non-square inputs. `frames` must be divisible by `frame_patch_size` and each spatial dimension must be divisible by its corresponding patch size.
+</Note>
+
+### Parameters
+
+<ParamField path="image_size" type="int | tuple[int, int]" required>
+  Height and width of each frame in pixels. Pass a single integer for square frames or a `(height, width)` tuple for rectangular inputs.
+</ParamField>
+
+<ParamField path="frames" type="int" required>
+  Total number of frames in the input clip. Must be divisible by `frame_patch_size`.
+</ParamField>
+
+<ParamField path="image_patch_size" type="int | tuple[int, int]" required>
+  Spatial patch size applied to each frame. Must evenly divide both the height and width of `image_size`.
+</ParamField>
+
+<ParamField path="frame_patch_size" type="int" required>
+  Number of consecutive frames grouped into a single temporal patch. Must evenly divide `frames`.
+</ParamField>
+
+<ParamField path="num_classes" type="int" required>
+  Number of output classes for the classification head.
+</ParamField>
+
+<ParamField path="dim" type="int" required>
+  Dimensionality of the patch embeddings and all Transformer layers.
+</ParamField>
+
+<ParamField path="depth" type="int" required>
+  Number of Transformer encoder blocks.
+</ParamField>
+
+<ParamField path="heads" type="int" required>
+  Number of attention heads in each block.
+</ParamField>
+
+<ParamField path="mlp_dim" type="int" required>
+  Hidden dimension of the feed-forward network inside each Transformer block.
+</ParamField>
+
+<ParamField path="pool" type="str" default="cls">
+  Pooling strategy for producing the sequence representation. `'cls'` uses the prepended CLS token; `'mean'` averages all patch tokens.
+</ParamField>
+
+<ParamField path="channels" type="int" default="3">
+  Number of input channels (e.g. 3 for RGB video, 1 for grayscale or single-channel volumetric data).
+</ParamField>
+
+<ParamField path="dim_head" type="int" default="64">
+  Dimensionality of each attention head. The inner attention dimension is `heads × dim_head`.
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout rate applied inside the Transformer attention and feed-forward layers.
+</ParamField>
+
+<ParamField path="emb_dropout" type="float" default="0.0">
+  Dropout rate applied to the patch embeddings after positional encoding is added.
+</ParamField>
+
+---
+
+## SimpleViT-3D
+
+SimpleViT-3D replaces learned positional embeddings with fixed sinusoidal 3D positional encodings (separate sine/cosine terms for the frame, height, and width axes) and removes the CLS token in favour of global mean pooling. This simplifies the architecture and reduces the number of learned parameters.
+
+```python
+import torch
+from vit_pytorch.simple_vit_3d import SimpleViT
+
+v = SimpleViT(
+    image_size = 128,          # image size
+    frames = 16,               # number of frames
+    image_patch_size = 16,     # image patch size
+    frame_patch_size = 2,      # frame patch size
+    num_classes = 1000,
+    dim = 1024,
+    depth = 6,
+    heads = 8,
+    mlp_dim = 2048
+)
+
+video = torch.randn(4, 3, 16, 128, 128)  # (batch, channels, frames, height, width)
+
+preds = v(video)  # (4, 1000)
+```
+
+<Tip>
+  Because positional embeddings are computed on the fly from the patch grid shape, `SimpleViT` can be evaluated on clips with different frame counts or resolutions than those used during training without re-initializing any parameters.
+</Tip>
+
+### Parameters
+
+`SimpleViT` accepts the same parameters as `ViT` above, minus `pool`, `dropout`, and `emb_dropout`. The model always uses mean pooling and does not apply embedding dropout.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `image_size` | `int \| tuple` | — | Frame height and width (square or `(H, W)` tuple). |
+| `frames` | `int` | — | Number of frames; must be divisible by `frame_patch_size`. |
+| `image_patch_size` | `int \| tuple` | — | Spatial patch size; must divide `image_size` evenly. |
+| `frame_patch_size` | `int` | — | Temporal patch size; must divide `frames` evenly. |
+| `num_classes` | `int` | — | Output class count. |
+| `dim` | `int` | — | Embedding and Transformer width. |
+| `depth` | `int` | — | Number of Transformer blocks. |
+| `heads` | `int` | — | Number of attention heads. |
+| `mlp_dim` | `int` | — | Feed-forward hidden dimension. |
+| `channels` | `int` | `3` | Number of input channels. |
+| `dim_head` | `int` | `64` | Per-head attention dimension. |
+
+---
+
+## CCT-3D
+
+Compact Convolutional Transformer (CCT) for video replaces the patch-projection tokenizer with one or more stacked 3D convolutions followed by max-pooling. This yields shorter, more expressive token sequences without requiring a CLS token, using attention-based sequence pooling in the classifier instead. The 3D extension adds `num_frames` and `frame_kernel_size` to control temporal tokenization.
+
+```python
+import torch
+from vit_pytorch.cct_3d import CCT
+
+cct = CCT(
+    img_size = 224,
+    num_frames = 8,
+    embedding_dim = 384,
+    n_conv_layers = 2,
+    frame_kernel_size = 3,
+    kernel_size = 7,
+    stride = 2,
+    padding = 3,
+    pooling_kernel_size = 3,
+    pooling_stride = 2,
+    pooling_padding = 1,
+    num_layers = 14,
+    num_heads = 6,
+    mlp_ratio = 3.,
+    num_classes = 1000,
+    positional_embedding = 'learnable'
+)
+
+video = torch.randn(1, 3, 8, 224, 224)  # (batch, channels, frames, height, width)
+pred = cct(video)
+```
+
+<Note>
+  CCT-3D also exports convenience constructors (`cct_2`, `cct_4`, `cct_6`, `cct_7`, `cct_8`, `cct_14`, `cct_16`) that set `num_layers`, `num_heads`, `mlp_ratio`, and `embedding_dim` to recommended presets. Pass your spatial and temporal hyperparameters as keyword arguments to any of these constructors.
+</Note>
+
+### Parameters
+
+<ParamField path="img_size" type="int | tuple[int, int]" default="224">
+  Spatial resolution of each frame. Accepts an integer for square frames or a `(height, width)` tuple.
+</ParamField>
+
+<ParamField path="num_frames" type="int" default="8">
+  Number of frames in the input clip, used to compute the sequence length passed to the Transformer classifier.
+</ParamField>
+
+<ParamField path="embedding_dim" type="int" default="768">
+  Output channel count of the convolutional tokenizer and the width of the Transformer.
+</ParamField>
+
+<ParamField path="n_input_channels" type="int" default="3">
+  Number of input channels.
+</ParamField>
+
+<ParamField path="n_conv_layers" type="int" default="1">
+  Number of stacked 3D convolution + max-pool stages in the tokenizer.
+</ParamField>
+
+<ParamField path="frame_kernel_size" type="int" default="3">
+  Temporal kernel size for the 3D convolutional tokenizer. Controls how many consecutive frames each convolution sees.
+</ParamField>
+
+<ParamField path="kernel_size" type="int" default="7">
+  Spatial kernel size for the 3D convolutional tokenizer.
+</ParamField>
+
+<ParamField path="stride" type="int" default="2">
+  Spatial stride in the convolutional tokenizer.
+</ParamField>
+
+<ParamField path="padding" type="int" default="3">
+  Spatial padding in the convolutional tokenizer.
+</ParamField>
+
+<ParamField path="pooling_kernel_size" type="int" default="3">
+  Spatial kernel size of the max-pooling layer in the tokenizer.
+</ParamField>
+
+<ParamField path="pooling_stride" type="int" default="2">
+  Spatial stride of the max-pooling layer.
+</ParamField>
+
+<ParamField path="pooling_padding" type="int" default="1">
+  Spatial padding of the max-pooling layer.
+</ParamField>
+
+<ParamField path="num_layers" type="int" required>
+  Number of Transformer encoder layers.
+</ParamField>
+
+<ParamField path="num_heads" type="int" required>
+  Number of attention heads.
+</ParamField>
+
+<ParamField path="mlp_ratio" type="float" required>
+  Ratio of feed-forward hidden dimension to `embedding_dim`.
+</ParamField>
+
+<ParamField path="num_classes" type="int" required>
+  Number of output classes.
+</ParamField>
+
+<ParamField path="positional_embedding" type="str" default="'sine'">
+  Positional embedding strategy passed to the Transformer classifier. One of `'sine'`, `'learnable'`, or `'none'`.
+</ParamField>

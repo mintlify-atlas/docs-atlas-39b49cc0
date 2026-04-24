@@ -1,0 +1,176 @@
+---
+title: 'ViT — Vision Transformer for Image Classification'
+description: 'The original Vision Transformer from "An Image is Worth 16x16 Words". Splits images into fixed patches and classifies with a standard Transformer encoder.'
+---
+
+The Vision Transformer (ViT) applies a plain Transformer encoder directly to sequences of image patches. Each image is divided into a grid of non-overlapping patches; each patch is linearly projected into a token embedding, a learnable `[CLS]` token or mean pooling is used for the final representation, and a linear head maps to class logits. ViT was the first demonstration that a pure Transformer — with no convolutional inductive biases — can match or exceed CNN performance on image classification when pre-trained at scale.
+
+## Installation
+
+```bash
+pip install vit-pytorch
+```
+
+## Usage
+
+```python
+import torch
+from vit_pytorch import ViT
+
+v = ViT(
+    image_size = 256,
+    patch_size = 32,
+    num_classes = 1000,
+    dim = 1024,
+    depth = 6,
+    heads = 16,
+    mlp_dim = 2048,
+    dropout = 0.1,
+    emb_dropout = 0.1
+)
+
+img = torch.randn(1, 3, 256, 256)
+
+preds = v(img)  # (1, 1000)
+```
+
+## Parameters
+
+<ParamField path="image_size" type="int | tuple[int, int]" required>
+  Height and width of the input image. Pass an `int` for square images or a `(height, width)` tuple for rectangular images. Both dimensions must be divisible by `patch_size`.
+</ParamField>
+
+<ParamField path="patch_size" type="int | tuple[int, int]" required>
+  Size of each patch. Pass an `int` for square patches or a `(patch_height, patch_width)` tuple. `image_size` must be divisible by `patch_size` in each dimension. The total number of patches `n = (image_height // patch_height) * (image_width // patch_width)` must be greater than 16.
+</ParamField>
+
+<ParamField path="num_classes" type="int" required>
+  Number of output classes. When set to `0`, the model returns the raw latent representation instead of class logits.
+</ParamField>
+
+<ParamField path="dim" type="int" required>
+  Dimensionality of the token embeddings and Transformer hidden states. Every patch is projected to this dimension after the initial linear layer.
+</ParamField>
+
+<ParamField path="depth" type="int" required>
+  Number of Transformer encoder blocks (each block contains one multi-head self-attention layer and one feed-forward layer).
+</ParamField>
+
+<ParamField path="heads" type="int" required>
+  Number of attention heads in each multi-head self-attention layer.
+</ParamField>
+
+<ParamField path="mlp_dim" type="int" required>
+  Hidden dimension of the feed-forward (MLP) sublayer inside each Transformer block.
+</ParamField>
+
+<ParamField path="pool" type="string" default="cls">
+  Pooling strategy for aggregating token representations before the classification head. Must be either `"cls"` (use the dedicated `[CLS]` token) or `"mean"` (average all patch tokens).
+</ParamField>
+
+<ParamField path="channels" type="int" default="3">
+  Number of input image channels. Set to `1` for grayscale or `4` for RGBA images.
+</ParamField>
+
+<ParamField path="dim_head" type="int" default="64">
+  Dimensionality of each attention head. The inner attention dimension is `heads * dim_head`.
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout probability applied inside the attention and feed-forward layers. Must be in `[0, 1)`.
+</ParamField>
+
+<ParamField path="emb_dropout" type="float" default="0.0">
+  Dropout probability applied to the patch embeddings immediately after adding positional encodings. Must be in `[0, 1)`.
+</ParamField>
+
+## Output shape
+
+| Condition | Output shape |
+|---|---|
+| `num_classes > 0` | `(batch_size, num_classes)` |
+| `num_classes = 0` | `(batch_size, seq_len, dim)` — full token sequence |
+
+## Non-square images and patches
+
+<AccordionGroup>
+  <Accordion title="Passing non-square images">
+    You can pass rectangular images without any configuration change. Set `image_size` to the maximum of height and width, then simply pass tensors where both dimensions are divisible by `patch_size`.
+
+    ```python
+    import torch
+    from vit_pytorch import ViT
+
+    v = ViT(
+        image_size = 256,
+        patch_size = 32,
+        num_classes = 1000,
+        dim = 1024,
+        depth = 6,
+        heads = 16,
+        mlp_dim = 2048,
+        dropout = 0.1,
+        emb_dropout = 0.1
+    )
+
+    img = torch.randn(1, 3, 256, 128)  # rectangular image
+
+    preds = v(img)  # (1, 1000)
+    ```
+
+    <Note>Both height and width must each be divisible by `patch_size`, and neither may exceed the value used for `image_size` during construction.</Note>
+  </Accordion>
+
+  <Accordion title="Passing non-square patches">
+    Pass `image_size` and `patch_size` as `(height, width)` tuples to use rectangular patches.
+
+    ```python
+    import torch
+    from vit_pytorch import ViT
+
+    v = ViT(
+        num_classes = 1000,
+        image_size = (256, 128),   # (height, width)
+        patch_size = (32, 16),     # (patch_height, patch_width)
+        dim = 1024,
+        depth = 6,
+        heads = 16,
+        mlp_dim = 2048,
+        dropout = 0.1,
+        emb_dropout = 0.1
+    )
+
+    img = torch.randn(1, 3, 256, 128)
+
+    preds = v(img)  # (1, 1000)
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Architecture overview
+
+<Steps>
+  <Step title="Patch embedding">
+    The image `(B, C, H, W)` is rearranged into a sequence of `N` flattened patches, each of size `channels * patch_height * patch_width`. A LayerNorm → Linear → LayerNorm block projects each patch to `dim`.
+  </Step>
+  <Step title="Positional encoding">
+    A learnable 1D positional embedding of shape `(N + 1, dim)` is added to the token sequence. A `[CLS]` token is prepended when `pool="cls"`.
+  </Step>
+  <Step title="Transformer encoder">
+    `depth` blocks of pre-norm multi-head self-attention and feed-forward layers process the token sequence.
+  </Step>
+  <Step title="Classification head">
+    The `[CLS]` token (or mean of all tokens) is passed through a single linear layer to produce `num_classes` logits.
+  </Step>
+</Steps>
+
+## Reference
+
+<CardGroup cols={2}>
+  <Card title="An Image is Worth 16x16 Words" icon="file-lines" href="https://openreview.net/pdf?id=YicbFdNTTy">
+    Dosovitskiy et al., 2020 — the original ViT paper.
+  </Card>
+  <Card title="Source code" icon="code" href="https://github.com/lucidrains/vit-pytorch/blob/main/vit_pytorch/vit.py">
+    `vit_pytorch/vit.py` on GitHub.
+  </Card>
+</CardGroup>

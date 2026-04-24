@@ -1,0 +1,295 @@
+---
+title: 'Attention Mechanisms Across ViT Variants'
+description: 'How multi-head self-attention works in vit-pytorch: Q/K/V projections, head parameters, dropout, re-attention, talking heads, and query-key normalization.'
+---
+
+The transformer's defining operation is self-attention: every token in the sequence produces queries, keys, and values, and attends to all other tokens simultaneously. In Vision Transformers this means every patch token can directly influence every other patch token from the very first layer — a fundamental departure from the local receptive fields of convolutions. This page covers how attention is implemented in the baseline ViT, how the key parameters control it, and how various model variants in this library modify or extend the attention mechanism.
+
+## Multi-head self-attention in ViT
+
+The `Attention` module (`vit.py:30-64`) follows the standard scaled dot-product formulation:
+
+```python
+class Attention(Module):
+    def __init__(self, dim, heads=8, dim_head=64, dropout=0.):
+        super().__init__()
+        inner_dim = dim_head * heads
+        project_out = not (heads == 1 and dim_head == dim)
+
+        self.heads = heads
+        self.scale = dim_head ** -0.5        # 1/√d_k scaling factor
+
+        self.norm = nn.LayerNorm(dim)        # pre-norm architecture
+
+        self.attend = nn.Softmax(dim=-1)
+        self.dropout = nn.Dropout(dropout)
+
+        self.to_qkv = nn.Linear(dim, inner_dim * 3, bias=False)  # fused Q, K, V
+
+        self.to_out = nn.Sequential(
+            nn.Linear(inner_dim, dim),
+            nn.Dropout(dropout)
+        ) if project_out else nn.Identity()
+```
+
+The forward pass (`vit.py:51-64`):
+
+```python
+def forward(self, x):
+    x = self.norm(x)                                         # pre-norm
+
+    qkv = self.to_qkv(x).chunk(3, dim=-1)
+    q, k, v = map(
+        lambda t: rearrange(t, 'b n (h d) -> b h n d', h=self.heads), qkv
+    )
+
+    dots = torch.matmul(q, k.transpose(-1, -2)) * self.scale  # scaled dot product
+
+    attn = self.attend(dots)      # softmax along key dimension
+    attn = self.dropout(attn)     # attention dropout
+
+    out = torch.matmul(attn, v)   # weighted sum of values
+    out = rearrange(out, 'b h n d -> b n (h d)')
+    return self.to_out(out)
+```
+
+The key design choices:
+
+- **Pre-norm**: LayerNorm is applied before attention (not after), which stabilises training.
+- **Fused QKV**: Q, K, and V are computed in a single linear projection and then split with `.chunk(3, dim=-1)`, which is more efficient than three separate layers.
+- **No bias on `to_qkv`**: the linear projection uses `bias=False`, consistent with common practice in transformer attention.
+
+## Key parameters
+
+### `heads` — number of attention heads
+
+`heads` controls how many parallel attention functions are computed. Each head operates on a subspace of dimension `dim_head`, and their outputs are concatenated before the output projection.
+
+```python
+from vit_pytorch import ViT
+
+model = ViT(
+    image_size=256,
+    patch_size=32,
+    num_classes=1000,
+    dim=1024,
+    depth=6,
+    heads=16,      # 16 attention heads
+    dim_head=64,   # each head operates on 64 dimensions → inner_dim = 16 × 64 = 1024
+    mlp_dim=2048,
+)
+```
+
+More heads allow the model to attend to different aspects of the image simultaneously. A common configuration keeps `inner_dim = heads × dim_head` equal to `dim` so the output projection is trivially sized.
+
+### `dropout` — attention and output dropout
+
+The `dropout` parameter is applied in two places within each `Attention` block:
+
+1. **After softmax** (`attn = self.dropout(attn)`) — randomly zeros attention weights during training.
+2. **On the output projection** (`self.to_out = nn.Sequential(nn.Linear(...), nn.Dropout(dropout))`).
+
+```python
+model = ViT(
+    image_size=256,
+    patch_size=32,
+    num_classes=1000,
+    dim=1024,
+    depth=6,
+    heads=16,
+    mlp_dim=2048,
+    dropout=0.1,      # applied in attention and FFN layers
+    emb_dropout=0.1,  # applied to the token embeddings before the transformer
+)
+```
+
+<Note>
+`SimpleViT` removes dropout entirely. The authors of the SimpleViT paper found that strong data augmentation (RandAugment, MixUp) provides sufficient regularisation without dropout.
+</Note>
+
+## CLS token and attention
+
+When `pool='cls'`, the model prepends a learnable classification token to the patch sequence (`vit.py:106-123`):
+
+```python
+self.cls_token = nn.Parameter(torch.randn(num_cls_tokens, dim))
+
+# in forward():
+cls_tokens = repeat(self.cls_token, '... d -> b ... d', b=batch)
+x = torch.cat((cls_tokens, x), dim=1)
+```
+
+Because attention is fully global, the CLS token attends to all patch tokens and all patch tokens attend to the CLS token in every layer. By the final layer, the CLS token's representation aggregates information from the entire image. The classification head reads only this single token (`vit.py:135`):
+
+```python
+x = x[:, 0]  # extract CLS token output
+```
+
+## Advanced attention variants
+
+### Re-attention (DeepViT)
+
+Standard ViT struggles to improve with depth beyond 12 layers because the attention maps across heads collapse — different heads converge to nearly identical attention patterns. DeepViT addresses this with **re-attention**: after the softmax, the attention matrix is re-mixed across heads using a learned transformation (`deepvit.py:62-63`):
+
+```python
+# re-attention: learned linear combination across heads
+attn = einsum('b h i j, h g -> b g i j', attn, self.reattn_weights)
+attn = self.reattn_norm(attn)
+```
+
+`reattn_weights` is a learnable `(heads, heads)` matrix. LayerNorm is then applied along the head dimension to re-normalise. This encourages each head to attend differently, enabling effective depth scaling.
+
+```python
+from vit_pytorch.deepvit import DeepViT
+
+model = DeepViT(
+    image_size=256,
+    patch_size=32,
+    num_classes=1000,
+    dim=1024,
+    depth=6,
+    heads=16,
+    mlp_dim=2048,
+    dropout=0.1,
+    emb_dropout=0.1,
+)
+```
+
+### Talking heads attention (CaiT)
+
+CaiT ("Going deeper with Image Transformers") also targets training at greater depths. It introduces **talking heads**: linear projections applied before and after the softmax across attention heads. It also separates patch-to-patch attention from CLS-to-patch attention, processing patches alone for most layers and only introducing the CLS token in the final `cls_depth` layers.
+
+```python
+from vit_pytorch.cait import CaiT
+
+model = CaiT(
+    image_size=256,
+    patch_size=32,
+    num_classes=1000,
+    dim=1024,
+    depth=12,        # depth of patch-to-patch attention
+    cls_depth=2,     # depth of CLS-to-patch cross-attention
+    heads=16,
+    mlp_dim=2048,
+    dropout=0.1,
+    emb_dropout=0.1,
+    layer_dropout=0.05,
+)
+```
+
+### Query-Key normalization (NaViT / SimpleViT with QK-norm)
+
+The 22B ViT paper and NaViT introduce **QK normalization**: normalising Q and K before computing dot products. This replaces the fixed `1/√d_k` scaling with a learned RMS norm on each head, enabling more stable training at higher learning rates. In `simple_vit_with_qk_norm.py` (`simple_vit_with_qk_norm.py:62-75`):
+
+```python
+class RMSNorm(nn.Module):
+    def __init__(self, heads, dim):
+        super().__init__()
+        self.scale = dim ** 0.5
+        self.gamma = nn.Parameter(torch.ones(heads, 1, dim) / self.scale)
+
+    def forward(self, x):
+        normed = F.normalize(x, dim=-1)
+        return normed * self.scale * self.gamma
+
+# in Attention.forward():
+q = self.q_norm(q)
+k = self.k_norm(k)
+dots = torch.matmul(q, k.transpose(-1, -2))  # no manual scaling needed
+```
+
+### Flash attention (`simple_flash_attn_vit`)
+
+For long sequences (many patches), the standard `O(n²)` attention matrix is both compute- and memory-intensive. `simple_flash_attn_vit.py` replaces the manual Q·Kᵀ·V computation with PyTorch's `F.scaled_dot_product_attention`, which uses the FlashAttention algorithm when running on compatible hardware (`simple_flash_attn_vit.py:56-64`):
+
+```python
+def flash_attn(self, q, k, v):
+    config = self.cuda_config if q.is_cuda else self.cpu_config
+    with torch.backends.cuda.sdp_kernel(**config._asdict()):
+        out = F.scaled_dot_product_attention(q, k, v)
+    return out
+```
+
+Flash attention computes the same result as standard attention but fuses operations to reduce HBM reads/writes, achieving significant speedups and lower peak memory usage.
+
+```python
+from vit_pytorch.simple_flash_attn_vit import SimpleViT
+
+model = SimpleViT(
+    image_size=256,
+    patch_size=32,
+    num_classes=1000,
+    dim=1024,
+    depth=6,
+    heads=16,
+    mlp_dim=2048,
+    use_flash=True,  # requires PyTorch >= 2.0
+)
+```
+
+<Warning>
+Flash attention requires PyTorch 2.0 or later. The `Attend` module will raise an assertion error if `use_flash=True` and the PyTorch version is below 2.0.
+</Warning>
+
+## Visualising attention weights with `Recorder`
+
+The `Recorder` wrapper hooks into each `Attention` module's `attend` (softmax) output, capturing the post-softmax attention maps for every layer and head without modifying the model. From `recorder.py:22-28`:
+
+```python
+def _hook(self, _, input, output):
+    self.recordings.append(output.clone().detach())
+
+def _register_hook(self):
+    modules = find_modules(self.vit.transformer, Attention)
+    for module in modules:
+        handle = module.attend.register_forward_hook(self._hook)
+```
+
+Usage:
+
+```python
+import torch
+from vit_pytorch.vit import ViT
+from vit_pytorch.recorder import Recorder
+
+model = ViT(
+    image_size=256,
+    patch_size=32,
+    num_classes=1000,
+    dim=1024,
+    depth=6,
+    heads=16,
+    mlp_dim=2048,
+    dropout=0.1,
+    emb_dropout=0.1,
+)
+
+model = Recorder(model)
+
+img = torch.randn(1, 3, 256, 256)
+preds, attns = model(img)
+
+# attns shape: (batch, layers, heads, tokens, tokens)
+# with CLS token: (1, 6, 16, 65, 65) for 64 patches + 1 CLS
+print(attns.shape)
+
+# remove hooks and recover the original ViT
+model = model.eject()
+```
+
+The attention tensor has shape `(batch, depth, heads, tokens, tokens)`. The extra token in each dimension is the CLS token. You can index `attns[:, layer, head, 0, 1:]` to extract the CLS token's attention over the 64 patch positions for a given layer and head, which is commonly used for attention map visualisations.
+
+<Info>
+For a complete guide to attention visualisation, including rollout and gradient-weighted methods, see the [accessing attention](/utilities/accessing-attention) page.
+</Info>
+
+## Related concepts
+
+<CardGroup cols={2}>
+  <Card title="Vision transformers" icon="layers" href="/concepts/vision-transformers">
+    The full ViT architecture from image to classification output.
+  </Card>
+  <Card title="Patch embeddings" icon="grid-2x2-plus" href="/concepts/patch-embeddings">
+    How images are converted into token sequences before attention is applied.
+  </Card>
+</CardGroup>

@@ -1,0 +1,170 @@
+---
+title: "Efficient Attention for High-Resolution ViT Inputs"
+description: "Replace standard quadratic self-attention with sparse or flash attention backends to scale ViT to high-resolution images and long token sequences."
+---
+
+Standard self-attention has quadratic time and memory complexity with respect to sequence length. For a 2048×2048 image with a 32-pixel patch size, that means 4096 tokens — making vanilla attention prohibitively expensive. `vit_pytorch` provides two mechanisms to address this: a plug-in `efficient.ViT` class that accepts any custom transformer, and a `SimpleViT` variant built on PyTorch's native flash attention.
+
+## The efficient.ViT class
+
+`vit_pytorch.efficient.ViT` is structurally identical to the standard `ViT` but exposes a `transformer` constructor argument instead of building its own. You pass in any `nn.Module` that accepts a `(batch, seq_len, dim)` tensor and returns one of the same shape. The rest of the model — patch embedding, positional encoding, CLS token, and classification head — is unchanged.
+
+```python
+# efficient.ViT signature
+ViT(
+    image_size,    # int or (height, width)
+    patch_size,    # int
+    num_classes,   # int
+    dim,           # int — must match the transformer's expected dim
+    transformer,   # nn.Module — your custom attention implementation
+    pool = 'cls',  # 'cls' or 'mean'
+    channels = 3,  # input image channels
+)
+```
+
+<Warning>
+The `dim` you pass to `efficient.ViT` must match the input dimension expected by your custom transformer. Mismatched dimensions will cause a shape error at runtime.
+</Warning>
+
+## Using Nystromformer
+
+[Nystromformer](https://arxiv.org/abs/2102.03902) approximates self-attention using the Nyström method, reducing complexity from O(n²) to O(n). It is a good default choice for high-resolution inputs.
+
+<Steps>
+  <Step title="Install nystrom-attention">
+    ```bash
+    pip install nystrom-attention
+    ```
+  </Step>
+  <Step title="Build the efficient ViT">
+    ```python
+    import torch
+    from vit_pytorch.efficient import ViT
+    from nystrom_attention import Nystromformer
+
+    efficient_transformer = Nystromformer(
+        dim = 512,
+        depth = 12,
+        heads = 8,
+        num_landmarks = 256
+    )
+
+    v = ViT(
+        dim = 512,
+        image_size = 2048,
+        patch_size = 32,
+        num_classes = 1000,
+        transformer = efficient_transformer
+    )
+
+    img = torch.randn(1, 3, 2048, 2048)  # your high resolution picture
+    v(img)  # (1, 1000)
+    ```
+  </Step>
+</Steps>
+
+## Using x-transformers Encoder
+
+The [`x-transformers`](https://github.com/lucidrains/x-transformers) library offers a modular `Encoder` that supports dozens of attention and feed-forward improvements. You can mix and match features such as GLU feed-forwards, residual attention, talking heads, and more.
+
+<Steps>
+  <Step title="Install x-transformers">
+    ```bash
+    pip install x-transformers
+    ```
+  </Step>
+  <Step title="Build the efficient ViT">
+    ```python
+    import torch
+    from vit_pytorch.efficient import ViT
+    from x_transformers import Encoder
+
+    v = ViT(
+        dim = 512,
+        image_size = 224,
+        patch_size = 16,
+        num_classes = 1000,
+        transformer = Encoder(
+            dim = 512,           # set to be the same as the wrapper
+            depth = 12,
+            heads = 8,
+            ff_glu = True,       # feed forward GLU variant https://arxiv.org/abs/2002.05202
+            residual_attn = True # residual attention https://arxiv.org/abs/2012.11747
+        )
+    )
+
+    img = torch.randn(1, 3, 224, 224)
+    v(img)  # (1, 1000)
+    ```
+  </Step>
+</Steps>
+
+## Flash attention with SimpleViT
+
+`vit_pytorch.simple_flash_attn_vit` provides a `SimpleViT` class with a built-in `use_flash` flag. When enabled, it routes attention through `torch.nn.functional.scaled_dot_product_attention`, which selects the most efficient kernel (flash attention on A100, math or memory-efficient attention elsewhere) based on the available hardware.
+
+<Tabs>
+  <Tab title="Usage">
+    ```python
+    import torch
+    from vit_pytorch.simple_flash_attn_vit import SimpleViT
+
+    v = SimpleViT(
+        image_size = 256,
+        patch_size = 32,
+        num_classes = 1000,
+        dim = 1024,
+        depth = 6,
+        heads = 16,
+        mlp_dim = 2048,
+        use_flash = True   # enable flash attention
+    )
+
+    img = torch.randn(1, 3, 256, 256)
+    preds = v(img)  # (1, 1000)
+    ```
+  </Tab>
+  <Tab title="How it works">
+    ```python
+    # from simple_flash_attn_vit.py — the Attend module
+    import torch.nn.functional as F
+    from torch.backends.cuda import sdp_kernel
+
+    def flash_attn(self, q, k, v):
+        config = self.cuda_config if q.is_cuda else self.cpu_config
+        with sdp_kernel(**config._asdict()):
+            out = F.scaled_dot_product_attention(q, k, v)
+        return out
+    ```
+
+    The `cuda_config` is set to enable flash attention on A100 GPUs (`major == 8, minor == 0`) and fall back to math or memory-efficient kernels on other devices.
+  </Tab>
+</Tabs>
+
+<Note>
+Flash attention via `simple_flash_attn_vit.py` requires **PyTorch 2.0 or later**. The model will raise an assertion error at construction time if the PyTorch version is too old.
+</Note>
+
+## Other sparse attention libraries
+
+<CardGroup cols={2}>
+  <Card title="Routing Transformer" icon="route" href="https://github.com/lucidrains/routing-transformer">
+    Uses learned routing to cluster tokens before applying local attention, achieving O(n log n) complexity.
+  </Card>
+  <Card title="Sinkhorn Transformer" icon="shuffle" href="https://github.com/lucidrains/sinkhorn-transformer">
+    Applies Sinkhorn sorting to permute and bucket tokens before attention, enabling sparse global coverage.
+  </Card>
+</CardGroup>
+
+## When to use efficient attention
+
+| Scenario | Recommendation |
+|----------|---------------|
+| Standard resolution (224–512 px), research use | Standard `ViT` — simplest and most compatible |
+| High-resolution inputs (1024 px+) | `efficient.ViT` with Nystromformer or Routing Transformer |
+| PyTorch 2.0+, GPU training, need drop-in speedup | `SimpleViT` with `use_flash=True` |
+| Experimenting with attention improvements (GLU, residual attn, etc.) | `efficient.ViT` with `x-transformers` Encoder |
+
+<Tip>
+Because `efficient.ViT` accepts any `nn.Module`, you can prototype custom attention mechanisms and plug them in without modifying the ViT scaffolding.
+</Tip>

@@ -1,0 +1,141 @@
+---
+title: 'Vision Transformers: Architecture and Core Ideas'
+description: 'Learn how ViT classifies images by splitting them into patch tokens and applying global self-attention, replacing convolutional inductive biases entirely.'
+---
+
+Vision Transformers (ViT) apply the standard transformer encoder directly to sequences of image patches, with minimal domain-specific modifications. Introduced in "An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale" (Dosovitskiy et al., 2020), ViT demonstrated that a pure transformer — with no convolutions — can match or exceed CNN performance on image classification benchmarks, provided sufficient training data or pretraining. This library provides a clean PyTorch implementation of ViT and its variants.
+
+## How ViT differs from CNNs
+
+Convolutional networks process images with local filters that slide across the spatial grid. Each layer has a limited receptive field, and global context is only aggregated gradually through depth. ViT takes a different approach: the image is split into fixed-size patches, each patch is linearly projected into a token embedding, and all tokens are passed through a standard transformer encoder where every token attends to every other token in every layer.
+
+<CardGroup cols={2}>
+  <Card title="CNN" icon="grid-2x2">
+    Local receptive fields via convolution. Translational equivariance built in. Scales well on small datasets.
+  </Card>
+  <Card title="ViT" icon="layer-group">
+    Global self-attention from the first layer. No translational inductive bias. Requires large datasets or self-supervised pretraining.
+  </Card>
+</CardGroup>
+
+## The standard ViT pipeline
+
+<Steps>
+  <Step title="Split image into patches">
+    A `(H, W)` image is divided into non-overlapping patches of size `(P, P)`. This produces `n = (H/P) × (W/P)` patches. Each patch is flattened to a vector of dimension `channels × P × P`.
+  </Step>
+  <Step title="Project patches to token embeddings">
+    Each flattened patch is linearly projected to a `dim`-dimensional embedding via a learned linear layer (plus LayerNorm). This is the patch embedding step.
+  </Step>
+  <Step title="Prepend CLS token and add positional embedding">
+    A learnable classification token (`cls_token`) is prepended to the sequence. A learnable positional embedding is added to all tokens so the model can distinguish positions.
+  </Step>
+  <Step title="Pass through transformer encoder">
+    The sequence of `n + 1` tokens (patches + CLS) is processed by `depth` transformer blocks, each consisting of multi-head self-attention and an MLP (FeedForward) sublayer with residual connections.
+  </Step>
+  <Step title="Classify from the output token">
+    The output at the CLS token position (or the mean of all patch outputs) is passed through a linear classification head to produce class logits.
+  </Step>
+</Steps>
+
+## CLS token vs mean pooling
+
+ViT supports two pooling strategies, controlled by the `pool` parameter:
+
+```python
+from vit_pytorch import ViT
+
+# CLS token pooling (default)
+model = ViT(
+    image_size=256,
+    patch_size=32,
+    num_classes=1000,
+    dim=1024,
+    depth=6,
+    heads=16,
+    mlp_dim=2048,
+    pool='cls',  # use the CLS token output
+)
+
+# Mean pooling over all patch tokens
+model_mean = ViT(
+    image_size=256,
+    patch_size=32,
+    num_classes=1000,
+    dim=1024,
+    depth=6,
+    heads=16,
+    mlp_dim=2048,
+    pool='mean',  # average all patch outputs
+)
+```
+
+In the source, the choice is applied in the forward pass (`vit.py:135`):
+
+```python
+x = x.mean(dim = 1) if self.pool == 'mean' else x[:, 0]
+```
+
+The `cls` strategy relies on a single learnable token to aggregate global information. The `mean` strategy averages across all patch tokens and is used exclusively by SimpleViT, which removes the CLS token entirely.
+
+## Why ViT needs large datasets
+
+CNNs benefit from a strong inductive bias: translation equivariance and local connectivity. These priors are effective for vision tasks even with small datasets. ViT has no such priors — it must learn spatial relationships from data. The original paper showed that ViT underperforms CNNs when trained on ImageNet alone (~1.3M images) but surpasses them when pretrained on larger corpora (JFT-300M). In practice, two paths work well:
+
+- **Large-scale supervised pretraining** on datasets like JFT, followed by fine-tuning.
+- **Self-supervised pretraining** methods such as DINO, MAE, or SimMIM, which are all available in this library.
+
+<Tip>
+If you are training from scratch on a small dataset, consider using `vit_pytorch.vit_for_small_dataset`, which incorporates Shifted Patch Tokenization (SPT) and Locality Self-Attention (LSA) to improve sample efficiency.
+</Tip>
+
+## ViT vs SimpleViT
+
+SimpleViT ("Better plain ViT baselines for ImageNet-1k", Beyer et al., 2022) revisits the original design and proposes several simplifications that make training faster and more stable without sacrificing accuracy.
+
+| Property | ViT | SimpleViT |
+|---|---|---|
+| Positional encoding | Learned (`nn.Parameter`) | Fixed 2D sinusoidal |
+| Pooling | CLS token or mean (configurable) | Global average pooling (always) |
+| CLS token | Present when `pool='cls'` | Absent |
+| Dropout | `dropout` and `emb_dropout` params | None |
+| Classification head | `nn.Linear` | `nn.Linear` |
+| Signature params | `pool`, `dropout`, `emb_dropout` | No `pool`, `dropout`, or `emb_dropout` |
+
+```python
+from vit_pytorch import SimpleViT
+
+model = SimpleViT(
+    image_size=256,
+    patch_size=32,
+    num_classes=1000,
+    dim=1024,
+    depth=6,
+    heads=16,
+    mlp_dim=2048,
+    # no pool, dropout, or emb_dropout parameters
+)
+```
+
+The sinusoidal positional encoding in SimpleViT is computed at model construction from a 2D grid (`simple_vit.py:12-21`) and is not updated during training, which removes a set of learned parameters and can generalise better to different resolutions.
+
+<Note>
+SimpleViT always uses global average pooling. If you need CLS token behaviour or dropout regularisation, use the standard `ViT` class.
+</Note>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Install the library and run your first ViT in under five minutes.
+  </Card>
+  <Card title="Patch embeddings" icon="grid-2x2-plus" href="/concepts/patch-embeddings">
+    Understand how images are divided into tokens before entering the transformer.
+  </Card>
+  <Card title="Attention mechanisms" icon="share-2" href="/concepts/attention-mechanisms">
+    Explore multi-head self-attention and its variants across different ViT models.
+  </Card>
+  <Card title="Model reference" icon="book-open" href="/models/vit">
+    Full parameter reference for ViT and SimpleViT.
+  </Card>
+</CardGroup>

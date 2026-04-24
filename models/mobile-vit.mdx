@@ -1,0 +1,146 @@
+---
+title: 'MobileViT: Light-weight Vision Transformer for Mobile'
+description: 'A mobile-friendly ViT that fuses local depthwise convolution with global self-attention inside each block, achieving strong accuracy with far fewer parameters.'
+---
+
+MobileViT bridges the gap between convolutional networks and vision transformers for resource-constrained devices. Standard ViT models sacrifice local spatial relationships by treating non-overlapping patches independently; convolutional networks model local context well but struggle with long-range dependencies. MobileViT solves both problems in a single block: a local convolution captures neighbouring pixel context, a global transformer captures cross-patch relationships, and a fusion convolution combines both views. The backbone alternates MobileNetV2-style inverted-residual (MV2) blocks with MobileViT blocks, keeping parameter count and FLOPs low enough for phones and edge devices while remaining competitive with EfficientNet on ImageNet.
+
+<CardGroup cols={2}>
+  <Card title="Paper" icon="file-lines" href="https://arxiv.org/abs/2110.02178">
+    "MobileViT: Light-weight, General-purpose, and Mobile-friendly Vision Transformer"
+  </Card>
+  <Card title="Reference implementation" icon="github" href="https://github.com/chinhsuanwu/mobilevit-pytorch">
+    chinhsuanwu/mobilevit-pytorch — the implementation this module is based on
+  </Card>
+</CardGroup>
+
+## Key innovations
+
+<CardGroup cols={2}>
+  <Card title="Local + global fusion" icon="merge">
+    Each MobileViT block runs a depthwise convolution for local context, a transformer for global context, then concatenates and fuses both feature maps.
+  </Card>
+  <Card title="MV2 downsampling" icon="compress">
+    Inverted-residual MobileNetV2 blocks handle downsampling between stages, keeping the transformer components spatially light.
+  </Card>
+  <Card title="No positional embeddings" icon="ban">
+    The local convolution implicitly encodes position, so the global transformer does not require explicit positional encodings to function well.
+  </Card>
+  <Card title="SiLU activations throughout" icon="wave-square">
+    Both the convolutional stem and MV2 blocks use the SiLU (Swish) activation, which empirically outperforms ReLU at mobile scale.
+  </Card>
+</CardGroup>
+
+## Installation
+
+```bash
+pip install vit-pytorch
+```
+
+## Usage
+
+The example below reproduces the `mobilevit_xs` configuration from the paper.
+
+```python
+import torch
+from vit_pytorch.mobile_vit import MobileViT
+
+mbvit_xs = MobileViT(
+    image_size = (256, 256),
+    dims = [96, 120, 144],        # transformer hidden dims at each of the 3 MobileViT stages
+    channels = [16, 32, 48, 48, 64, 64, 80, 80, 96, 96, 384],  # channel schedule across the network
+    num_classes = 1000
+)
+
+img = torch.randn(1, 3, 256, 256)
+pred = mbvit_xs(img)  # (1, 1000)
+```
+
+### Understanding the `channels` list
+
+The eleven values in `channels` define the output channel width at every convolution in the network, in order:
+
+| Index | Location |
+|---|---|
+| `channels[0]` | Initial stride-2 Conv2d |
+| `channels[1..3]` | MV2 stem blocks (4 blocks using indices 1–3) |
+| `channels[4..5]` | First MobileViT trunk: MV2 downsample + MobileViT block |
+| `channels[6..7]` | Second MobileViT trunk |
+| `channels[8..9]` | Third MobileViT trunk |
+| `channels[10]` | Final 1×1 projection before global average pooling |
+
+<Note>
+`image_size` height and width must both be divisible by the `patch_size` (default `(2, 2)`). For a 256×256 image this is always satisfied.
+</Note>
+
+## Parameters
+
+<ParamField path="image_size" type="tuple[number, number]" required>
+  Input image dimensions as `(height, width)`. Both dimensions must be divisible by the spatial patch size (default `(2, 2)`).
+</ParamField>
+
+<ParamField path="dims" type="list[number]" required>
+  Transformer hidden dimensions for each of the three MobileViT stages, in order from coarsest to finest resolution. Must have exactly three elements. Example: `[96, 120, 144]` for XS, `[64, 80, 96]` for XXS.
+</ParamField>
+
+<ParamField path="channels" type="list[number]" required>
+  Channel widths at each point in the network. Must have exactly eleven elements. See the table above for the mapping from index to network position.
+</ParamField>
+
+<ParamField path="num_classes" type="number" required>
+  Number of output classes for the linear classification head.
+</ParamField>
+
+<ParamField path="expansion" type="number" default="4">
+  Expansion factor for the hidden dimension inside every MV2 inverted-residual block.
+</ParamField>
+
+<ParamField path="kernel_size" type="number" default="3">
+  Convolution kernel size used inside each MobileViT block for local feature extraction.
+</ParamField>
+
+<ParamField path="patch_size" type="tuple[number, number]" default="(2, 2)">
+  Spatial patch height and width used when unfolding the feature map for global attention. Image height and width must both be divisible by the respective patch dimension.
+</ParamField>
+
+<ParamField path="depths" type="tuple[number, number, number]" default="(2, 4, 3)">
+  Number of transformer layers inside each of the three MobileViT blocks.
+</ParamField>
+
+## Output shape
+
+`Tensor[batch, num_classes]`
+
+## When to use MobileViT
+
+<CardGroup cols={2}>
+  <Card title="Mobile and edge deployment" icon="mobile">
+    MobileViT is explicitly designed to be deployed on phones and embedded devices. Its low parameter count and FLOPs budget make it a natural fit when inference latency or model size is constrained.
+  </Card>
+  <Card title="Small training data" icon="database">
+    Because local convolutions bias the model toward spatial locality, MobileViT generalises better than pure ViT architectures on datasets that are too small to learn positional structure from attention alone.
+  </Card>
+</CardGroup>
+
+## Architecture overview
+
+```
+Input  (B, 3, H, W)
+   │
+   Conv2d stride-2  →  (B, channels[0], H/2, W/2)
+   │
+   MV2 stem  ×4
+   │
+   ┌─────────────────────────────────────────────┐
+   │ MobileViT trunk (×3, each at lower resolution)│
+   │                                              │
+   │   MV2 downsample ──► MobileViT block         │
+   │      conv 3×3 local  +  transformer global   │
+   └─────────────────────────────────────────────┘
+   │
+   Conv 1×1  →  global avg pool  →  Linear  →  logits
+```
+
+<Tip>
+Paper configurations (paper Table 1): **XXS** — `dims=[64,80,96]`, `channels=[16,16,24,24,48,48,64,64,80,80,320]`; **XS** — `dims=[96,120,144]`, `channels=[16,32,48,48,64,64,80,80,96,96,384]`; **S** — `dims=[144,192,240]`, `channels=[16,32,64,64,96,96,128,128,160,160,640]`.
+</Tip>

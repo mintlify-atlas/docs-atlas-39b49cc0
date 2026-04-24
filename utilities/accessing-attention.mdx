@@ -1,0 +1,113 @@
+---
+title: "Accessing Attention Weights in Vision Transformers"
+description: "Use the Recorder wrapper to capture post-softmax attention maps from every layer and head of a ViT model for visualization and research."
+---
+
+The `Recorder` wrapper lets you capture the post-softmax attention weights produced by every transformer layer during a forward pass. It works by registering PyTorch forward hooks on each `Attention` module inside the ViT, collecting the outputs without modifying the model's computations or predictions.
+
+## How Recorder works
+
+`Recorder` wraps a standard `ViT` instance and intercepts the output of the `attend` sub-module in every attention layer. When you call `forward`, it clears any previous recordings, runs the normal forward pass, and then stacks all captured tensors into a single attention tensor alongside the model's predictions.
+
+<Note>
+`Recorder` is designed for the standard `ViT` from `vit_pytorch.vit`. It relies on the `Attention` class and its `attend` attribute being present in the wrapped model's transformer.
+</Note>
+
+## Basic usage
+
+<Steps>
+  <Step title="Instantiate a ViT model">
+    Create a standard `ViT` as you normally would:
+
+    ```python
+    import torch
+    from vit_pytorch.vit import ViT
+
+    v = ViT(
+        image_size = 256,
+        patch_size = 32,
+        num_classes = 1000,
+        dim = 1024,
+        depth = 6,
+        heads = 16,
+        mlp_dim = 2048,
+        dropout = 0.1,
+        emb_dropout = 0.1
+    )
+    ```
+  </Step>
+  <Step title="Wrap it with Recorder">
+    Import `Recorder` and wrap the model. The original `ViT` instance is stored internally:
+
+    ```python
+    from vit_pytorch.recorder import Recorder
+
+    v = Recorder(v)
+    ```
+  </Step>
+  <Step title="Run a forward pass">
+    The forward pass now returns two values: the class predictions and the stacked attention maps:
+
+    ```python
+    img = torch.randn(1, 3, 256, 256)
+    preds, attns = v(img)
+
+    # there is one extra patch due to the CLS token
+    attns  # (1, 6, 16, 65, 65) — (batch x layers x heads x patch x patch)
+    ```
+  </Step>
+  <Step title="Eject the wrapper when done">
+    Once you have collected enough data, call `.eject()` to remove all hooks and recover the original unwrapped `ViT`:
+
+    ```python
+    v = v.eject()  # wrapper is discarded and original ViT instance is returned
+    ```
+  </Step>
+</Steps>
+
+## Attention tensor shape
+
+The returned `attns` tensor has five dimensions:
+
+| Dimension | Size | Meaning |
+|-----------|------|---------|
+| 0 | `batch` | Number of images in the batch |
+| 1 | `layers` | Number of transformer layers (`depth`) |
+| 2 | `heads` | Number of attention heads |
+| 3 | `patches` | Query patch index (includes CLS token) |
+| 4 | `patches` | Key patch index (includes CLS token) |
+
+For a 256×256 image with `patch_size=32`, there are 64 spatial patches plus 1 CLS token, giving a patch dimension of 65. Each attention matrix at position `[b, l, h]` is the full softmax attention distribution for layer `l`, head `h`, in batch element `b`.
+
+<Tip>
+The CLS token occupies index `0` along the patch dimensions. To inspect only spatial patch-to-patch attention, slice `attns[:, :, :, 1:, 1:]`.
+</Tip>
+
+## The eject method
+
+`Recorder` registers hooks lazily — they are attached on the first forward pass. Calling `.eject()` removes every hook, clears the hook list, and returns the original `ViT` object. After ejection, the `Recorder` instance raises an assertion error if you attempt another forward pass.
+
+```python
+# recover the original model
+vit = v.eject()
+
+# the recorder can no longer be used
+preds, attns = v(img)  # AssertionError: recorder has been ejected, cannot be used anymore
+```
+
+## Use cases
+
+<CardGroup cols={2}>
+  <Card title="Attention visualization" icon="eye">
+    Overlay attention maps on the input image to see which patches the model focuses on for a given prediction.
+  </Card>
+  <Card title="Head analysis" icon="chart-bar">
+    Compare attention patterns across heads and layers to understand specialization within the transformer.
+  </Card>
+  <Card title="Debugging" icon="bug">
+    Inspect attention collapse or rank collapse in deep models by examining per-layer distributions.
+  </Card>
+  <Card title="Research" icon="flask">
+    Reproduce attention-based interpretability methods such as attention rollout or gradient-weighted attention.
+  </Card>
+</CardGroup>

@@ -1,0 +1,93 @@
+---
+title: 'SimMIM: Simple Masked Image Modeling for ViTs'
+description: 'Pretrain a Vision Transformer with SimMIM: masked tokens are replaced in-place and a single linear layer predicts raw pixel values with an L1 loss.'
+---
+
+SimMIM (*A Simple Framework for Masked Image Modeling*), introduced in [*SimMIM: A Simple Framework for Masked Image Modeling*](https://arxiv.org/abs/2111.09886), strips masked image modeling down to its essential components. Unlike MAE, which uses a separate Transformer decoder, SimMIM replaces masked patches with a shared learnable token in-place, passes the full token sequence (masked + unmasked) through the ViT encoder, and then applies a single linear projection to the masked positions to predict raw pixel values. The training loss is L1 distance between predicted and actual pixel values of the masked patches. Despite its simplicity, SimMIM produces results competitive with significantly more complex approaches.
+
+<CardGroup cols={2}>
+  <Card title="Paper" icon="file-lines" href="https://arxiv.org/abs/2111.09886">
+    SimMIM: A Simple Framework for Masked Image Modeling — Xie et al., 2021
+  </Card>
+  <Card title="Source" icon="code" href="https://github.com/lucidrains/vit-pytorch/blob/main/vit_pytorch/simmim.py">
+    `vit_pytorch/simmim.py`
+  </Card>
+</CardGroup>
+
+## How SimMIM works
+
+1. The image is divided into patches. A random subset (50% by default) is selected as masked positions.
+2. Masked patch tokens are replaced by a single shared learnable mask token, added to the patch's positional embedding. Unmasked patch tokens are kept as normal.
+3. The **full** token sequence — masked and unmasked together — is passed through the ViT encoder. This contrasts with MAE, which only encodes the unmasked tokens.
+4. A lightweight **linear projection** maps the encoder outputs at masked positions directly to raw pixel values. There is no separate decoder Transformer.
+5. The training loss is **L1** distance between the predicted and actual pixel values of masked patches, normalised by the number of masked patches.
+6. After pretraining, the linear projection head is discarded and the ViT encoder is fine-tuned downstream.
+
+## Comparison with MAE
+
+| | SimMIM | MAE |
+|---|---|---|
+| Encoder input | All tokens (masked + unmasked) | Unmasked tokens only |
+| Decoder | Single linear layer | Shallow Transformer (1–8 layers) |
+| Loss | L1 on masked pixels | MSE on masked pixels |
+| Recommended masking ratio | 0.5 | 0.75 |
+| Encoder compute per step | Higher (full sequence) | Lower (25% of patches) |
+
+SimMIM's simpler decoder makes the encoder do more of the heavy lifting — the encoder sees every position (including mask tokens) and must produce useful representations at those positions. MAE achieves efficiency by excluding masked tokens from the encoder, but needs a slightly more expressive decoder to compensate.
+
+## Installation
+
+```bash
+pip install vit-pytorch
+```
+
+## Usage
+
+```python
+import torch
+from vit_pytorch import ViT
+from vit_pytorch.simmim import SimMIM
+
+v = ViT(
+    image_size = 256,
+    patch_size = 32,
+    num_classes = 1000,
+    dim = 1024,
+    depth = 6,
+    heads = 8,
+    mlp_dim = 2048
+)
+
+mim = SimMIM(
+    encoder = v,
+    masking_ratio = 0.5  # they found 50% to yield the best results
+)
+
+images = torch.randn(8, 3, 256, 256)
+
+loss = mim(images)
+loss.backward()
+
+# do the above in a for loop many times with a lot of images
+# and your vision transformer will learn
+
+torch.save(v.state_dict(), './trained-vit.pt')
+```
+
+<Tip>
+  The paper found a masking ratio of **0.5** to give the best results for SimMIM — lower than MAE's recommended 0.75. Because the encoder processes all tokens (including mask tokens), the task is inherently easier than in MAE, and a lower masking ratio provides a better training signal.
+</Tip>
+
+<Note>
+  SimMIM uses **L1 loss** rather than MSE. L1 is more robust to outlier pixel values and was found empirically to work better for predicting raw pixel intensities.
+</Note>
+
+## Parameters
+
+<ParamField path="encoder" type="ViT" required>
+  A `vit_pytorch.ViT` instance to be used as the encoder. `SimMIM` extracts the patch embedding, positional embedding, and Transformer from this object. After pretraining, save the encoder's weights for fine-tuning — the linear pixel prediction head is not needed downstream.
+</ParamField>
+
+<ParamField path="masking_ratio" type="float" default="0.5">
+  Fraction of patches to mask during pretraining. Must be strictly between 0 and 1. The paper recommends **0.5**. Unlike MAE, SimMIM's encoder processes the full token sequence including mask tokens, so a lower masking ratio is sufficient to make the task non-trivial.
+</ParamField>

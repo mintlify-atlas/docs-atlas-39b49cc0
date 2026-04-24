@@ -1,0 +1,230 @@
+---
+title: 'DINO: Self-Supervised ViT Training via Self-Distillation'
+description: 'Train a Vision Transformer without labels using DINO self-distillation. A student network learns from a momentum-updated teacher on augmented image crops.'
+---
+
+DINO (*Self-distillation with no labels*), presented in [*Emerging Properties in Self-Supervised Vision Transformers*](https://arxiv.org/abs/2104.14294), trains a ViT entirely without human annotations. The model maintains two networks — a **student** and a **teacher** — that share the same architecture. The student is trained to match the teacher's output distribution on augmented views of the same image. The teacher is never backpropagated through; instead it is updated as an exponential moving average of the student weights. With no labels and no contrastive pairs across a large batch, DINO produces representations with impressive linear probing and nearest-neighbour classification performance.
+
+<CardGroup cols={2}>
+  <Card title="Paper" icon="file-lines" href="https://arxiv.org/abs/2104.14294">
+    Emerging Properties in Self-Supervised Vision Transformers — Caron et al., 2021
+  </Card>
+  <Card title="Source" icon="code" href="https://github.com/lucidrains/vit-pytorch/blob/main/vit_pytorch/dino.py">
+    `vit_pytorch/dino.py`
+  </Card>
+</CardGroup>
+
+## How DINO works
+
+1. Two augmentations are sampled from an image: two **local** crops (small region) and two **global** crops (most of the image).
+2. The student processes local crops; the teacher processes global crops. Cross-view prediction forces the student to infer global context from partial local evidence.
+3. Both networks project their features through an MLP head to a high-dimensional prototype space (dimension `num_classes_K`).
+4. The loss is a cross-entropy between the teacher's softmax distribution (sharpened with a low temperature and centred with a running average) and the student's predictions.
+5. The teacher's weights are updated each step by exponential moving average: `θ_t ← decay × θ_t + (1 − decay) × θ_s`.
+6. After pretraining, call `learner.update_moving_average()` after each optimiser step and save the base model.
+
+## Installation
+
+```bash
+pip install vit-pytorch
+```
+
+## Usage
+
+<Tabs>
+  <Tab title="DINO">
+    ```python
+    import torch
+    from vit_pytorch import ViT, Dino
+
+    model = ViT(
+        image_size = 256,
+        patch_size = 32,
+        num_classes = 1000,
+        dim = 1024,
+        depth = 6,
+        heads = 8,
+        mlp_dim = 2048
+    )
+
+    learner = Dino(
+        model,
+        image_size = 256,
+        hidden_layer = 'to_latent',        # hidden layer name or index, from which to extract the embedding
+        projection_hidden_size = 256,      # projector network hidden dimension
+        projection_layers = 4,             # number of layers in projection network
+        num_classes_K = 65536,             # output logits dimensions (referenced as K in paper)
+        student_temp = 0.9,                # student temperature
+        teacher_temp = 0.04,               # teacher temperature, needs to be annealed from 0.04 to 0.07 over 30 epochs
+        local_upper_crop_scale = 0.4,      # upper bound for local crop - 0.4 was recommended in the paper
+        global_lower_crop_scale = 0.5,     # lower bound for global crop - 0.5 was recommended in the paper
+        moving_average_decay = 0.9,        # moving average of encoder - paper showed anywhere from 0.9 to 0.999 was ok
+        center_moving_average_decay = 0.9, # moving average of teacher centers - paper showed anywhere from 0.9 to 0.999 was ok
+    )
+
+    opt = torch.optim.Adam(learner.parameters(), lr = 3e-4)
+
+    def sample_unlabelled_images():
+        return torch.randn(20, 3, 256, 256)
+
+    for _ in range(100):
+        images = sample_unlabelled_images()
+        loss = learner(images)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        learner.update_moving_average() # update moving average of teacher encoder and teacher centers
+
+    # save your improved network
+    torch.save(model.state_dict(), './pretrained-net.pt')
+    ```
+
+    <Warning>
+      You **must** call `learner.update_moving_average()` after every optimiser step. Without it the teacher network never changes and training will not converge.
+    </Warning>
+
+    <Tip>
+      `teacher_temp` should be linearly annealed from **0.04 to 0.07** over the first 30 epochs, as described in the paper. Using a low initial teacher temperature stabilises the prototypes early in training.
+    </Tip>
+  </Tab>
+
+  <Tab title="EsViT">
+    EsViT (*Efficient Self-supervised Vision Transformers*) is a DINO variant engineered for hierarchical, multi-stage ViTs such as Swin or CvT. In addition to the standard view-level DINO loss it adds a **region-level loss** that matches individual spatial tokens across augmented views, giving the model richer local representations.
+
+    Set `hidden_layer` to the layer inside your multi-stage ViT that outputs non-pooled spatial feature maps (before global average pooling).
+
+    ```python
+    import torch
+    from vit_pytorch.cvt import CvT
+    from vit_pytorch.es_vit import EsViTTrainer
+
+    cvt = CvT(
+        num_classes = 1000,
+        s1_emb_dim = 64,
+        s1_emb_kernel = 7,
+        s1_emb_stride = 4,
+        s1_proj_kernel = 3,
+        s1_kv_proj_stride = 2,
+        s1_heads = 1,
+        s1_depth = 1,
+        s1_mlp_mult = 4,
+        s2_emb_dim = 192,
+        s2_emb_kernel = 3,
+        s2_emb_stride = 2,
+        s2_proj_kernel = 3,
+        s2_kv_proj_stride = 2,
+        s2_heads = 3,
+        s2_depth = 2,
+        s2_mlp_mult = 4,
+        s3_emb_dim = 384,
+        s3_emb_kernel = 3,
+        s3_emb_stride = 2,
+        s3_proj_kernel = 3,
+        s3_kv_proj_stride = 2,
+        s3_heads = 4,
+        s3_depth = 10,
+        s3_mlp_mult = 4,
+        dropout = 0.
+    )
+
+    learner = EsViTTrainer(
+        cvt,
+        image_size = 256,
+        hidden_layer = 'layers',           # hidden layer name or index, from which to extract the embedding
+        projection_hidden_size = 256,      # projector network hidden dimension
+        projection_layers = 4,             # number of layers in projection network
+        num_classes_K = 65336,             # output logits dimensions (referenced as K in paper)
+        student_temp = 0.9,                # student temperature
+        teacher_temp = 0.04,               # teacher temperature, needs to be annealed from 0.04 to 0.07 over 30 epochs
+        local_upper_crop_scale = 0.4,      # upper bound for local crop - 0.4 was recommended in the paper
+        global_lower_crop_scale = 0.5,     # lower bound for global crop - 0.5 was recommended in the paper
+        moving_average_decay = 0.9,        # moving average of encoder - paper showed anywhere from 0.9 to 0.999 was ok
+        center_moving_average_decay = 0.9, # moving average of teacher centers - paper showed anywhere from 0.9 to 0.999 was ok
+    )
+
+    opt = torch.optim.AdamW(learner.parameters(), lr = 3e-4)
+
+    def sample_unlabelled_images():
+        return torch.randn(8, 3, 256, 256)
+
+    for _ in range(1000):
+        images = sample_unlabelled_images()
+        loss = learner(images)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        learner.update_moving_average() # update moving average of teacher encoder and teacher centers
+
+    # save your improved network
+    torch.save(cvt.state_dict(), './pretrained-net.pt')
+    ```
+
+    <Note>
+      EsViT computes two losses internally — a **view-level** loss (matching global summary vectors, identical to DINO) and a **region-level** loss (matching individual spatial tokens to their nearest-neighbour counterpart in the teacher's feature map). The combined loss is returned directly from the forward call.
+    </Note>
+  </Tab>
+</Tabs>
+
+## Parameters
+
+### `Dino`
+
+<ParamField path="net" type="nn.Module" required>
+  The base Vision Transformer to pretrain. The `Dino` wrapper registers a forward hook on `hidden_layer` to extract intermediate representations before the final classification head.
+</ParamField>
+
+<ParamField path="image_size" type="int" required>
+  Spatial resolution of input images (height = width). Used to configure the local and global random crop transforms.
+</ParamField>
+
+<ParamField path="hidden_layer" type="str | int" default="-2">
+  The layer from which to extract embeddings, specified as a named module string (e.g. `'to_latent'`) or an integer index into `net.children()`. Use `-2` to hook the second-to-last child, which is typically the layer just before the final linear head.
+</ParamField>
+
+<ParamField path="projection_hidden_size" type="int" default="256">
+  Hidden dimension of the MLP projection head attached to both the student and teacher encoders.
+</ParamField>
+
+<ParamField path="projection_layers" type="int" default="4">
+  Number of layers in the MLP projection head.
+</ParamField>
+
+<ParamField path="num_classes_K" type="int" default="65336">
+  Output dimensionality of the projection head — referenced as **K** in the paper. Larger values create a finer-grained prototype space. The default value of 65,336 is set in the source; the original paper used 65,536.
+</ParamField>
+
+<ParamField path="student_temp" type="float" default="0.9">
+  Temperature used to sharpen the student's softmax distribution. Higher values produce softer predictions.
+</ParamField>
+
+<ParamField path="teacher_temp" type="float" default="0.04">
+  Temperature for the teacher's softmax distribution. A very low value produces sharp (confident) teacher targets. The paper recommends annealing this from **0.04 → 0.07** over the first 30 epochs.
+</ParamField>
+
+<ParamField path="local_upper_crop_scale" type="float" default="0.4">
+  Upper bound of the scale range used for local (student) random crops. The paper recommends **0.4**, which ensures local crops cover at most 40% of the image area.
+</ParamField>
+
+<ParamField path="global_lower_crop_scale" type="float" default="0.5">
+  Lower bound of the scale range used for global (teacher) random crops. The paper recommends **0.5**, so global crops always cover at least half the image.
+</ParamField>
+
+<ParamField path="moving_average_decay" type="float" default="0.9">
+  EMA decay for the teacher encoder weights. The paper found values between **0.9 and 0.999** all work well; higher values make the teacher change more slowly.
+</ParamField>
+
+<ParamField path="center_moving_average_decay" type="float" default="0.9">
+  EMA decay for the teacher prototype centre vector, which is subtracted from teacher logits before computing the softmax. This prevents mode collapse without using batch-level statistics.
+</ParamField>
+
+<ParamField path="augment_fn" type="Callable | None" default="None">
+  Custom augmentation pipeline for the first view. Defaults to the standard BYOL augmentation (colour jitter, random grayscale, horizontal flip, Gaussian blur, ImageNet normalisation).
+</ParamField>
+
+<ParamField path="augment_fn2" type="Callable | None" default="None">
+  Custom augmentation pipeline for the second view. Defaults to the same pipeline as `augment_fn`.
+</ParamField>
+
+### `EsViTTrainer`
+
+`EsViTTrainer` accepts the same parameters as `Dino` above. The key difference is that `hidden_layer` must point to a layer that returns a **spatial feature map** (`B × C × H × W`) rather than a flat vector, so that the region-level loss can be computed over individual token positions.
